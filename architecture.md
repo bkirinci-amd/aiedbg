@@ -338,6 +338,11 @@ aiedbg/
 ├── aiedbg/                      # Python package (x86 debugger)
 │   ├── __init__.py
 │   ├── cli.py                   # Interactive CLI (prompt_toolkit)
+│   ├── api.py                   # Programmatic Python API (Mode 3)
+│   ├── mcp_server.py            # MCP server entry point (Mode 1)
+│   ├── mcp_tools.py             # MCP tool definitions and handlers
+│   ├── output.py                # Output formatting (human text vs JSON)
+│   ├── errors.py                # Structured error codes and types
 │   ├── knowledge/               # AIE knowledge layer
 │   │   ├── tile_map.py          # Tile type detection
 │   │   ├── lock_decoder.py      # Lock register decoder
@@ -365,6 +370,8 @@ aiedbg/
     ├── test_lock_decoder.py
     ├── test_dma_decoder.py
     ├── test_tile_map.py
+    ├── test_mcp_tools.py        # MCP tool handler tests
+    ├── test_api.py              # Python API tests
     └── mock_backend.py          # Mock backend for unit testing
 ```
 
