@@ -2,6 +2,44 @@
 
 A GDB-like interactive debug tool for AMD AIE (AI Engine) hardware. Runs on x86 and makes the AIE array a white box -- inspect cores, locks, DMA channels, stream switches, and call stacks across all tiles.
 
+## Design Philosophy: Pure Software Tool for Humans and AI Agents
+
+**aiedbg is a pure software tool.** It contains no AI, no LLM, no machine learning, and no agent logic internally. Every command produces deterministic output derived entirely from hardware register reads and well-defined decode tables.
+
+**aiedbg serves two classes of users:**
+
+- **Human engineers** -- via the interactive CLI with rich text formatting, tab completion, command history, and contextual prompts. The same hands-on experience as using GDB directly.
+- **AI agents and coding assistants** (Cursor, Claude Code, Copilot, etc.) -- via MCP server, JSON CLI mode, or Python API. Agents invoke commands, consume structured output, and reason about AIE hardware state programmatically.
+
+Both user types interact with the same core tool. The difference is only the interface layer:
+
+```
+                    ┌───────────────────┐
+                    │    aiedbg core    │
+                    │  (Knowledge Layer │
+                    │   + Backends)     │
+                    └──┬─────┬──────┬──┘
+                       │     │      │
+          ┌────────────┘     │      └────────────┐
+          ▼                  ▼                   ▼
+  ┌───────────────┐  ┌──────────────┐  ┌──────────────────┐
+  │ Interactive   │  │  CLI --json  │  │  MCP Server /    │
+  │ CLI (human)   │  │  (scripts)   │  │  Python API (AI) │
+  └───────┬───────┘  └──────┬───────┘  └────────┬─────────┘
+          ▼                  ▼                   ▼
+     Human engineer    Shell scripts       AI agents
+                       CI/CD pipelines     (Cursor, Claude)
+```
+
+| Concern | Where it lives |
+|---------|---------------|
+| Register reading, decoding, formatting | **aiedbg** (deterministic, pure software) |
+| Interactive exploration, visual inspection | **Human user** (via interactive CLI) |
+| Automated reasoning, root cause analysis | **AI agent** (via MCP / JSON / API) |
+| Hardware constraint knowledge (port limits, tile types) | **aiedbg** (encoded as data tables, not AI) |
+
+Think of it like GDB: GDB itself has no AI -- it reads registers, decodes stack frames, and formats output. A human debugs interactively with it; an AI agent can script it for automated analysis. aiedbg follows the same model for AIE hardware.
+
 ## Overview
 
 aiedbg connects to AIE hardware through two interchangeable backends (xsdb for real boards, a baremetal agent for QEMU simulation) and provides a unified tile-based command interface for debugging lock stalls, DMA hangs, stream switch misconfigurations, and core faults.
@@ -338,11 +376,6 @@ aiedbg/
 ├── aiedbg/                      # Python package (x86 debugger)
 │   ├── __init__.py
 │   ├── cli.py                   # Interactive CLI (prompt_toolkit)
-│   ├── api.py                   # Programmatic Python API (Mode 3)
-│   ├── mcp_server.py            # MCP server entry point (Mode 1)
-│   ├── mcp_tools.py             # MCP tool definitions and handlers
-│   ├── output.py                # Output formatting (human text vs JSON)
-│   ├── errors.py                # Structured error codes and types
 │   ├── knowledge/               # AIE knowledge layer
 │   │   ├── tile_map.py          # Tile type detection
 │   │   ├── lock_decoder.py      # Lock register decoder
@@ -370,8 +403,6 @@ aiedbg/
     ├── test_lock_decoder.py
     ├── test_dma_decoder.py
     ├── test_tile_map.py
-    ├── test_mcp_tools.py        # MCP tool handler tests
-    ├── test_api.py              # Python API tests
     └── mock_backend.py          # Mock backend for unit testing
 ```
 

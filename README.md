@@ -4,7 +4,7 @@ A GDB-like interactive debug tool for AMD AIE (AI Engine) hardware.
 
 Debug lock stalls, DMA hangs, stream switch misconfigurations, and core faults -- with a unified command interface that works against both real hardware (via xsdb) and simulation (via QEMU).
 
-**Pure software, designed for AI/agent use.** aiedbg is a deterministic software tool with no AI or agent features internally. It reads registers, decodes hardware state, and produces structured output. It is designed to be invoked by external AI agents (Cursor, Claude Code, etc.) as a reliable debugging instrument -- the agent reasons about the output, aiedbg just reports the facts. Think GDB for AIE.
+**Pure software, for humans and AI agents alike.** aiedbg is a deterministic software tool with no AI or agent features internally. It reads registers, decodes hardware state, and produces structured output. Human engineers use it interactively (like GDB). AI agents (Cursor, Claude Code, Copilot) use it via MCP server, JSON mode, or Python API for automated debugging. Same core tool, different interfaces.
 
 ## Features
 
