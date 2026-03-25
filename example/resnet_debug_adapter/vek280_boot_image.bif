@@ -1,0 +1,12 @@
+all:
+{
+    image
+    {
+        { type=bootimage, file=../../thirdparty/arch/platform/pdi/vek280/allgmio.pdi }
+    }
+    image
+    {
+        name=default_subsys, id=0x1c000000
+        { core=a72-0, file=./resnet_debug_server.elf }
+    }
+}
