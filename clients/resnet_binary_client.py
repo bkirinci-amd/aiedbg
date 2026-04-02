@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
-"""
-Minimal client for example/resnet_debug_adapter binary protocol (TCP :5555).
+"""TCP client for the VEK280 AIE debug server (binary protocol on port 5555).
+
+Connects to BOARD_IP:5555 and reads/writes AIE registers and memory.
+Must run on the farm host (e.g. muscaria18) which is on the same L2 segment
+as the board. From your workstation, invoke via:
+  ssh USER@muscaria18 "python3 ~/resnet_binary_client.py BOARD_IP --info"
+
 Layout must match example/resnet_debug_adapter/src/binary_protocol.h (packed LE).
 """
 
@@ -18,6 +23,19 @@ CMD_WRITE_REG = 0x03
 CMD_READ_MEMORY = 0x04
 
 RESP_SUCCESS = 0x00
+
+AIE_BASE = 0x20000000000
+COL_SHIFT = 25
+ROW_SHIFT = 20
+
+
+def decompose_mmio_addr(full_addr: int) -> Tuple[int, int, int]:
+    """Decompose a full MMIO address into (col, row, offset)."""
+    relative = full_addr - AIE_BASE
+    col = (relative >> COL_SHIFT) & 0x1F
+    row = (relative >> ROW_SHIFT) & 0x1F
+    offset = relative & 0xFFFFF
+    return col, row, offset
 
 
 def _pack_header(total_len: int, cmd: int) -> bytes:
@@ -98,6 +116,10 @@ def main() -> int:
     p.add_argument("--read-reg", nargs=3, metavar=("COL", "ROW", "ADDR"), type=lambda x: int(x, 0))
     p.add_argument("--write-reg", nargs=4, metavar=("COL", "ROW", "ADDR", "VALUE"), type=lambda x: int(x, 0))
     p.add_argument("--read-mem", nargs=4, metavar=("COL", "ROW", "ADDR", "SIZE_WORDS"), type=lambda x: int(x, 0))
+    p.add_argument("--read", metavar="MMIO_ADDR", type=lambda x: int(x, 0),
+                   help="Read register by full MMIO address (e.g. 0x20000332004)")
+    p.add_argument("--write", nargs=2, metavar=("MMIO_ADDR", "VALUE"), type=lambda x: int(x, 0),
+                   help="Write register by full MMIO address")
     args = p.parse_args()
 
     with socket.create_connection((args.host, args.port), timeout=10.0) as s:
@@ -106,6 +128,21 @@ def main() -> int:
             frame = recv_frame(s)
             st, rows, cols, backend = parse_device_info(frame)
             print(f"status=0x{st:02x} rows={rows} cols={cols} backend={backend}")
+            return 0 if st == RESP_SUCCESS else 1
+        if args.read is not None:
+            col, row, offset = decompose_mmio_addr(args.read)
+            s.sendall(cmd_read_reg(col, row, offset))
+            frame = recv_frame(s)
+            st, val = parse_read_reg(frame)
+            print(f"0x{val:08x}")
+            return 0 if st == RESP_SUCCESS else 1
+        if args.write:
+            full_addr, value = args.write
+            col, row, offset = decompose_mmio_addr(full_addr)
+            s.sendall(cmd_write_reg(col, row, offset, value))
+            frame = recv_frame(s)
+            st, val = parse_read_reg(frame)
+            print(f"0x{val:08x}")
             return 0 if st == RESP_SUCCESS else 1
         if args.read_reg:
             col, row, addr = args.read_reg
