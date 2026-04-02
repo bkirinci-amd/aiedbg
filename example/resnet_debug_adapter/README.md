@@ -241,10 +241,10 @@ Claude interprets the register values, then traces into the application source c
 
 | Parameter | Typical value | Where |
 |-----------|----------------|--------|
-| Board IP | `10.10.70.10` | `src/networking_standalone.c` (`DEBUG_SERVER_*`) |
-| Netmask | `255.255.255.0` | same |
-| Gateway | `10.10.70.101` (farm `eth1`) | same |
-| Server port | `5555` | `debug_server.c` |
+| Board IP | `10.10.70.10` | `main.c` — `IP4_ADDR(&ipaddr, …)` (static IPv4 before `lwip_init`) |
+| Netmask | `255.255.255.0` | `main.c` (same block) |
+| Gateway | `10.10.70.101` (farm `eth1`) | `main.c` (same block) |
+| Server port | `5555` | `src/debug_server.c` / `Makefile` (`AIE_DEBUG_PORT`) |
 | Farm host | e.g. `muscaria17` | `cluster-ping` / systest — not the board IP |
 
 The board is reachable only from the farm segment. If `ping BOARD_IP` fails from muscaria, fix cabling / VLAN / same-L2 before the Python client will work.
@@ -252,5 +252,5 @@ The board is reachable only from the farm segment. If `ping BOARD_IP` fails from
 
 ## Known limitations
 
-- **GIC interrupt routing:** The GEM Ethernet interrupt is routed to A72 #0 by the GIC. Running the debug server on A72 #1 (dual-core) does not work without firmware changes to reprogram `GICD_IROUTER`. The current approach replaces the customer app on A72 #0.
+- The debugger elf is routed to A72 #0 by the GIC. Running the debug server on A72 #1 (dual-core) is a WIP and the current approach replaces the customer app on A72 #0.
 - **Write register** (`WRITE_REG` / `--write-reg`): work in progress.
