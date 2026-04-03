@@ -10,6 +10,7 @@
 
 #include "xparameters.h"
 #include "netif/xadapter.h"
+#include "netif/xemacpsif.h"
 #include "platform.h"
 #include "platform_config.h"
 #if defined(__arm__) || defined(__aarch64__)
@@ -28,6 +29,14 @@ extern volatile int TcpSlowTmrFlag;
 int start_debug_tcp_server(void);
 
 struct netif *echo_netif;
+
+/*
+ * Polled-mode GEM RX: call the EmacPs interrupt handler from the main loop.
+ * In dual-APU setups the GIC interrupt delivery to core #1 is unreliable,
+ * so we also poll the GEM status register directly. The handler is safe to
+ * call even if no interrupt is pending — it reads the GEM status internally.
+ */
+extern void XEmacPs_IntrHandler(void *arg);
 
 static struct netif server_netif;
 
@@ -49,6 +58,55 @@ static struct netif server_netif;
 #define GEM_1000MBPS_DIV    2
 #define GEM_100MBPS_DIV     10
 #define GEM_10MBPS_DIV      100
+
+/*
+ * GICv3 IROUTER fix for dual-APU operation.
+ *
+ * The BSP's XScuGic_EnableIntr ORs the CPU ID into GICD_IROUTER, which
+ * can produce an invalid affinity when a prior core's initialization left
+ * a stale value. This function does a clean (non-OR) write so the GEM0
+ * interrupt is delivered to whichever core is currently running this code.
+ */
+#define GICD_BASE           0xF9000000U
+#define GICD_IROUTER_BASE   0x6000U
+#define GEM0_IRQ            88U  /* XPS_GEM0_INT_ID = 56 + 32 */
+
+static void fix_gem_interrupt_routing(void)
+{
+	u64 mpidr;
+	u32 aff0;
+	u32 offset = GICD_IROUTER_BASE + GEM0_IRQ * 8U;
+
+	__asm__ volatile("mrs %0, MPIDR_EL1" : "=r"(mpidr));
+	aff0 = (u32)(mpidr & 0xFFU);
+
+	Xil_Out32(GICD_BASE + offset, aff0);
+	Xil_Out32(GICD_BASE + offset + 4U, 0U);
+
+	xil_printf("GIC: GEM0 IRQ %u -> core %u (IROUTER clean write)\r\n",
+		   (unsigned)GEM0_IRQ, (unsigned)aff0);
+}
+
+/*
+ * Reset GEM0 MAC via the network control register.
+ * When the PLM boots with a BOOT.BIN that includes an A72 ELF, it partially
+ * initializes GEM (clocks, subsystem). If the debug server then reinitializes
+ * GEM on a different core, the stale MAC state can prevent PHY autoneg from
+ * completing. Writing bit 0 of CRL_RST_GEM0 asserts the GEM reset; clearing
+ * it releases the GEM in a clean state for xemac_add().
+ */
+#define CRL_RST_GEM_OFFSET  0xFF5E0320U
+#define CRL_RST_GEM0_MASK   0x00000001U
+
+static void reset_gem_mac(void)
+{
+	Xil_Out32(CRL_RST_GEM_OFFSET, Xil_In32(CRL_RST_GEM_OFFSET) | CRL_RST_GEM0_MASK);
+	volatile u32 i;
+	for (i = 0; i < 100000; i++);
+	Xil_Out32(CRL_RST_GEM_OFFSET, Xil_In32(CRL_RST_GEM_OFFSET) & ~CRL_RST_GEM0_MASK);
+	for (i = 0; i < 100000; i++);
+	xil_printf("GEM0: MAC reset complete\r\n");
+}
 
 static void fix_gem_clock(void)
 {
@@ -87,7 +145,11 @@ int main(void)
 	struct netif *netif = &server_netif;
 	echo_netif = netif;
 
+	xil_printf("[DBG] init_platform...\r\n");
 	init_platform();
+	xil_printf("[DBG] reset_gem_mac...\r\n");
+	reset_gem_mac();
+	xil_printf("[DBG] fix_gem_clock...\r\n");
 	fix_gem_clock();
 
 #if LWIP_IPV6==0
@@ -96,8 +158,10 @@ int main(void)
 	IP4_ADDR(&gw,      10, 10, 70, 101);
 #endif
 
+	xil_printf("[DBG] lwip_init...\r\n");
 	lwip_init();
 
+	xil_printf("[DBG] xemac_add...\r\n");
 #if LWIP_IPV6==0
 	if (!xemac_add(netif, &ipaddr, &netmask, &gw,
 		       mac_ethernet_address, PLATFORM_EMAC_BASEADDR)) {
@@ -114,12 +178,17 @@ int main(void)
 	netif_create_ip6_linklocal_address(netif, 1);
 	netif_ip6_addr_set_state(netif, 0, IP6_ADDR_VALID);
 #endif
+	xil_printf("[DBG] xemac_add done\r\n");
 
 	netif_set_default(netif);
 
 #ifndef SDT
+	xil_printf("[DBG] platform_enable_interrupts...\r\n");
 	platform_enable_interrupts();
 #endif
+
+	xil_printf("[DBG] fix_gem_interrupt_routing...\r\n");
+	fix_gem_interrupt_routing();
 
 	netif_set_up(netif);
 
@@ -147,6 +216,9 @@ int main(void)
 	u64 last_fast = arm_read_cntpct();
 	u64 last_slow = last_fast;
 
+	struct xemac_s *xemac_inst = (struct xemac_s *)(netif->state);
+	xemacpsif_s *xps = xemac_inst ? (xemacpsif_s *)(xemac_inst->state) : NULL;
+
 	while (1) {
 		u64 now = arm_read_cntpct();
 
@@ -167,6 +239,9 @@ int main(void)
 			tcp_slowtmr();
 			TcpSlowTmrFlag = 0;
 		}
+
+		if (xps)
+			XEmacPs_IntrHandler(&xps->emacps);
 
 		xemacif_input(netif);
 	}

@@ -1,6 +1,6 @@
 # AIE Debug Framework — Remote TCP on VEK280
 
-A baremetal TCP server on the VEK280 **Cortex-A72** uses the **XAie** driver for AIE register/memory access and exposes it over **lwIP** on **port 5555** (binary protocol). A Python client on the farm host (same L2 as the board) talks to it — usually via SSH from your workstation.
+A baremetal TCP server on the VEK280 **Cortex-A72** uses the **XAie** driver for AIE register/memory access and exposes it over **lwIP** on **port 5555** (binary protocol). A Python client on the farm host talks to it via SSH from your workstation or using an ai agent.
 
 ---
 
@@ -13,11 +13,13 @@ Your workstation          Farm host (e.g. muscaria17)              VEK280 board
 ┌────────────────┐        ┌──────────────────────┐              ┌────────────────────────┐
 │ ssh / agent    │──SSH──►│ resnet_binary_       │──TCP :5555──►│ lwIP + debug_server.c  │
 │                │        │ client.py            │   binary     │ → aie_debug_handler    │
-└────────────────┘        └──────────────────────┘   frames      │ → xaie_integration     │
-                                                                 └────────────────────────┘
+└────────────────┘        └──────────────────────┘   frames     │ → xaie_integration     │
+                                                                └────────────────────────┘
 ```
 
-**How it works:** the debug server ELF replaces the customer application on **A72 #0** after the app has run (or gotten stuck). The **AIE tile state** (core status, locks, DMA, memory) **persists** through this replacement, so you can still read exactly the state you want to debug.
+**How it works (dual-core):** the debug server ELF runs on **A72 #1** alongside the customer application on **A72 #0** — no replacement needed. The debug server uses a custom linker script to relocate to `0x50000000` (avoiding memory overlap) and polls the GEM Ethernet controller directly (bypassing GIC interrupt routing issues). The **AIE tile state** (core status, locks, DMA, memory) is fully accessible from either core, so you can inspect the exact state of a running or stuck application.
+
+**Fallback (single-core):** if dual-core isn't needed, the debug server can replace the customer app on A72 #0 after it has run or gotten stuck. AIE tile state persists through this replacement.
 
 ---
 
@@ -49,20 +51,27 @@ make clean
 make ./build/libxaienginea72.a
 
 cd resnet_debug_adapter
+
+# Single-core build (replaces customer app on A72 #0):
 ./build.sh 2
+
+# Dual-core build (runs alongside customer app on A72 #1):
+./build.sh 2 --dual-apu
 ```
 
-**Output:** `resnet_debug_server.elf`
+**Outputs:** `resnet_debug_server.elf` (single-core) or `resnet_debug_server_dual_apu.elf` (dual-core, linked at `0x50000000`)
 
-### 2. Build the customer app (below is a testkernel example)
+### 2. Build the customer app (I used this as my test example: https://gitenterprise.xilinx.com/ai-engine/aiebaremetal/tree/master/tutorial/deploydemo)
 
 Short example: 
 ```bash
-source /path/to/aiebaremetal/script/settings.sh 1
-pushd tutorial/deploydemo/dependency/aie
+cd tutorial/deploydemo
+source ../../script/settings.sh 1
+pushd dependency/aie
 make compile
 popd
 
+cd ../..
 pushd tutorial/deploydemo/dependency
 source ./genmetacpp.sh
 source ./genbootbin.sh
@@ -82,7 +91,11 @@ source ./buildlocalbspelf.sh
 cp tutorial/deploydemo/dependency/testkernel.BIN  ~/testkernel.BIN
 cp tutorial/deploydemo/main.elf                   ~/main.elf
 
+# For dual-core:
+cp example/resnet_debug_adapter/resnet_debug_server_dual_apu.elf ~/resnet_debug_server_dual_apu.elf
+# For single-core:
 cp example/resnet_debug_adapter/resnet_debug_server.elf ~/resnet_debug_server.elf
+
 cp clients/resnet_binary_client.py                ~/resnet_binary_client.py
 ```
 
@@ -99,8 +112,7 @@ Assume board farm box **vek280-3** (farm host **muscaria17**) and target 6 is AP
 ```
 
 ```text
-[vek280-3] Systest# power 0
-[vek280-3] Systest# power 1
+[vek280-3] Systest# power 0 power 1
 [vek280-3] Systest# xsdb
 xsdb% conn
 xsdb% tar 11
@@ -133,9 +145,20 @@ Wait for com0 to show **`Test Passed`** (or observe the app is stuck — that is
 
 ### 5. Attach the debug server
 
-Once the customer app has run (or gotten stuck), load the debug server **on the same A72 #0 core**. The AIE tile state is preserved.
+#### Path A — Dual-core (recommended): debug server on A72 #1
 
-**On systest host console:**
+The customer app keeps running on A72 #0. Load the debug server on **A72 #1**:
+
+```text
+xsdb% tar 7
+xsdb% rst -proc
+xsdb% dow -force /home/<your username>/resnet_debug_server_dual_apu.elf
+xsdb% con
+```
+
+#### Path B — Single-core: debug server replaces customer app on A72 #0
+
+Once the customer app has run (or gotten stuck), stop the core and load the debug server:
 
 ```text
 xsdb% tar 6
@@ -145,11 +168,7 @@ xsdb% dow -force /home/<your username>/resnet_debug_server.elf
 xsdb% con
 ```
 
-Wait for com0 to show:
-
-```
-ResNet Debug Adapter ready. Binary protocol on port 5555.
-```
+Wait for com0 to show `ResNet Debug Adapter ready. Binary protocol on port 5555.`
 
 ---
 
@@ -252,5 +271,5 @@ The board is reachable only from the farm segment. If `ping BOARD_IP` fails from
 
 ## Known limitations
 
-- The debugger elf is routed to A72 #0 by the GIC. Running the debug server on A72 #1 (dual-core) is a WIP and the current approach replaces the customer app on A72 #0.
 - **Write register** (`WRITE_REG` / `--write-reg`): work in progress.
+- **Dual-core networking**: the debug server on A72 #1 uses polled-mode GEM RX (calling `XEmacPs_IntrHandler` from the main loop) because the BSP's GIC driver doesn't correctly route SPI interrupts when `XScuGic_DeviceInitialize` is used from a secondary core. This adds negligible CPU overhead since the main loop already polls `xemacif_input`.
