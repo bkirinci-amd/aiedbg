@@ -45,7 +45,45 @@ Both use identical TCP :5555 binary framing defined in `binary_protocol.h`.
 
 ---
 
-## 2. Target architecture
+## 2. What doesn't exist yet (gap tracker)
+
+The aiedbg repo README was originally a vision doc. This section tracks what it described vs reality, so the gaps are clear as the tool is built out.
+
+**Not yet implemented — host-side Python (no firmware changes needed):**
+
+| Feature | What's needed | Planned in |
+|---------|--------------|------------|
+| Lock debugging (`scan locks`, per-tile `locks`) | `lock_decoder.py` — read lock registers, detect stuck state | Dev plan step 2 |
+| DMA inspection (`scan dma`, per-tile `dma`) | `dma_decoder.py` — channel status, BD chains, stall reasons | Dev plan step 3 |
+| Call stack (`bt`) | `elf_resolver.py` + `stack_unwinder.py` — resolve PC to source via `pyelftools` | Dev plan step 1 |
+| Core decoder (full) | `core_decoder.py` — PC, SP, stall reason decode (beyond current `core_status.py`) | Dev plan step 1 |
+| Stream switch analysis | `ss_decoder.py` — circuit/packet route decode | Not yet scheduled |
+| Interactive REPL | `cli.py` with `prompt_toolkit` — tile context, tab completion, history | After decoders ship |
+| `aiedbg.api.AieDebugger` class | High-level Python API wrapping all decoders | After decoders ship |
+
+**Not yet implemented — infrastructure:**
+
+| Feature | What's needed | Notes |
+|---------|--------------|-------|
+| MCP server (`python -m aiedbg.mcp_server`) | `mcp_server.py` exposing tools like `aiedbg_scan_locks` | On pause — agents use `--json` CLI and `aiedbg.baremetal` imports instead |
+| QEMU backend (`AIEDBG_BACKEND=qemu`) | A backend that talks to QEMU's AIE model instead of real hardware | Not started — baremetal VEK280 is the only backend |
+| XsdbBackend | Maps `read_reg` to `mrd -force` over a TCL server connection | Planned after decoders |
+| Backend ABC | Abstract base class so decoders work against any backend | Refactor when XsdbBackend is needed |
+
+**What exists and works today:**
+
+- Binary TCP protocol on port 5555 (4 opcodes: `GET_DEVICE_INFO`, `READ_REG`, `WRITE_REG` WIP, `READ_MEMORY`)
+- `clients/resnet_binary_client.py` — flat lab client (`--info`, `--read-reg`, `--read`, `--read-mem`, `--write-reg`)
+- `aiedbg/` package — `python3 -m aiedbg tile list`, `scan cores`, `reg read/write`, `mem read`, `--json`
+- `from aiedbg.baremetal import read_reg, write_reg, read_mem, get_device_info`
+- Dual-core deployment — debug server on A72 #1, customer app on A72 #0 undisturbed
+- `clients/aie_debug_attach.py` — automated board attach via systest/XSDB
+- AI agent integration — Claude Code debugs via SSH + Python one-liners
+- Hardware-verified on vek280-3 and vek280-4
+
+---
+
+## 3. Target architecture
 
 The end state is a GDB-like tool for AIE hardware. Same transport, plus a knowledge layer that interprets register values.
 
@@ -149,7 +187,7 @@ tile(0,3) AIE> dma
 
 ---
 
-## 3. Backend interface
+## 4. Backend interface
 
 Not yet implemented as an ABC. `aiedbg/baremetal.py` is a direct protocol client. Refactor toward this interface when XsdbBackend is needed.
 
@@ -170,7 +208,7 @@ All AIE interpretation happens above this interface. Backends are pure data tran
 
 ---
 
-## 4. AIEML device geometry (VEK280)
+## 5. AIEML device geometry (VEK280)
 
 | Parameter | Value |
 |-----------|-------|
@@ -188,7 +226,7 @@ Register address formula: `abs_addr = device_base + (col << 25) + (row << 20) + 
 
 ---
 
-## 5. Project structure
+## 6. Project structure
 
 **Current (flat package at repo root):**
 
@@ -229,7 +267,7 @@ aiedbg/
 
 ---
 
-## 6. Technology choices
+## 7. Technology choices
 
 | Component | Technology | Rationale |
 |-----------|-----------|-----------|

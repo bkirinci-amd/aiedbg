@@ -109,6 +109,8 @@ A GDB-like tool for AMD AIE: inspect real hardware state (core status, locks, DM
 
 ## Next steps (April 6 – May 8)
 
+For the full gap tracker (what exists vs what's aspirational), see `aiedbg-architecture.md` §2.
+
 ### 1. Core call stack and memory analysis (cooperating with aiecompiler output)
 
 Read the program counter register from each AIE core. Use `pyelftools` to resolve PC addresses to function names and source lines from the AIE kernel ELF files produced by `aiecompiler`. This turns raw addresses like `0x00002A40` into `kernel_main+0x120 (kernel.cc:45)`.

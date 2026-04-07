@@ -25,7 +25,7 @@ Little-endian, length-prefixed frames. **Request header:** **`uint32_t` length**
 |--------|---------|---------|----------|
 | `0x01` | `GET_DEVICE_INFO` | none | status, rows, cols, backend string |
 | `0x02` | `READ_REG` | col, row, addr | status + 32-bit value |
-| `0x03` | `WRITE_REG` | col, row, addr, value | status + echoed value (work in progress) |
+| `0x03` | `WRITE_REG` | col, row, addr, value | status + echoed value |
 | `0x04` | `READ_MEMORY` | col, row, addr, size_words | status + data words |
 
 CLI Commands (implemented, must test)
