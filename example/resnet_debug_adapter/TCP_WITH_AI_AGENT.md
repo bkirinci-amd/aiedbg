@@ -1,4 +1,4 @@
-# Claude Code -- VEK280 TCP AIE debug
+# AI Agent -- VEK280 TCP AIE debug
 
 **Non-interactive Shell only:** one command per invocation. Do not open interactive SSH or XSDB.
 
@@ -39,22 +39,22 @@ Two deployment modes:
 # Already responding on TCP?
 python3 REPO/clients/aie_debug_attach.py --check-only --farm-host FARM_HOST --board-ip BOARD_IP
 
-# Dual-core: debug server on A72 #1, customer app untouched on A72 #0:
+# Dual-core (default --apu-core 1): debug server on A72 #1:
 python3 REPO/clients/aie_debug_attach.py \
   --username USER \
   --farm-host FARM_HOST \
   --board BOARD \
   --board-ip BOARD_IP \
-  --elf REPO/example/resnet_debug_adapter/resnet_debug_server_dual_apu.elf \
-  --apu-core 1
+  --elf REPO/example/resnet_debug_adapter/resnet_debug_server_dual_apu.elf
 
-# Single-core: replaces customer app on A72 #0:
+# Single-core: replace customer on A72 #0 — must pass --apu-core 0:
 python3 REPO/clients/aie_debug_attach.py \
   --username USER \
   --farm-host FARM_HOST \
   --board BOARD \
   --board-ip BOARD_IP \
-  --elf REPO/example/resnet_debug_adapter/resnet_debug_server.elf
+  --elf REPO/example/resnet_debug_adapter/resnet_debug_server.elf \
+  --apu-core 0
 ```
 
 **Manual XSDB** (no script) for both flows is in **README.md** section 5.

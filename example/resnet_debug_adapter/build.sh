@@ -21,7 +21,7 @@ while [[ "$#" -gt 0 ]]; do
         --dual-apu) DUAL_APU=1; shift ;;
         -h|--help)
             echo "Usage: $0 [AIE_GEN] [--bootgen] [--rpu] [--dual-apu]"
-            echo "  Binary protocol TCP/5555 — see docs/aie-debug-framework/AIE_DEBUG_TESTING.md"
+            echo "  Binary protocol TCP/5555 — see example/resnet_debug_adapter/README.md"
             echo "  --dual-apu  Build resnet_debug_server_dual_apu.elf (relocated to 0x50000000)"
             exit 0
             ;;
