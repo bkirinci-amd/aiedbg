@@ -32,8 +32,11 @@ DEFINES:=	-DAIE_DEBUG_SERVER \
 		-DRESNET_DEBUG_ADAPTER
 
 APP?=./resnet_debug_server.elf
+APP_DUAL_APU?=./resnet_debug_server_dual_apu.elf
 
-.PHONY: all clean help
+LIBS:=-Wl,--start-group,-lxtflwipall,-l${LIB_AIEBAREMETAL_NAME},-lxaienginea72,-lxil,-lgcc,-lc,-lstdc++,--end-group
+
+.PHONY: all dual-apu clean help
 
 all: $(APP)
 
@@ -44,9 +47,19 @@ $(APP): $(C_FILES) Makefile
 		-Wl,-T -Wl,$(ARCH_DIR)/lscript.ld \
 		$(DEFINES) $(INCLUDE_DIR) \
 		-L$(ARCH_DIR)/lib/ -L../build/ \
-		-o $(APP) $(C_FILES) \
-		-Wl,--start-group,-lxtflwipall,-l${LIB_AIEBAREMETAL_NAME},-lxaienginea72,-lxil,-lgcc,-lc,-lstdc++,--end-group
+		-o $(APP) $(C_FILES) $(LIBS)
 	@echo "Build completed: $(APP)"
+
+dual-apu: $(APP_DUAL_APU)
+
+$(APP_DUAL_APU): $(C_FILES) Makefile lscript_dual_apu.ld
+	@echo "Building dual-APU debug server (for A72 #1)..."
+	$(CC) -mcpu=${MCPU} \
+		-Wl,-T -Wl,./lscript_dual_apu.ld \
+		$(DEFINES) -DDUAL_APU_DEBUG_SERVER $(INCLUDE_DIR) \
+		-L$(ARCH_DIR)/lib/ -L../build/ \
+		-o $(APP_DUAL_APU) $(C_FILES) $(LIBS)
+	@echo "Build completed: $(APP_DUAL_APU)"
 
 clean:
 	rm -rf *.o src/*.o *.elf

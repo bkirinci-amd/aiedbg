@@ -7,6 +7,7 @@ set -x
 AIE_GEN=2
 BOOTGEN=
 RPU=
+DUAL_APU=
 
 if [ $# -gt 0 ] && [[ "$1" != --* ]]; then
     AIE_GEN="$1"
@@ -17,9 +18,11 @@ while [[ "$#" -gt 0 ]]; do
     case "$1" in
         --bootgen) BOOTGEN=1; shift ;;
         --rpu) RPU=1; shift ;;
+        --dual-apu) DUAL_APU=1; shift ;;
         -h|--help)
-            echo "Usage: $0 [AIE_GEN] [--bootgen] [--rpu]"
-            echo "  Binary protocol TCP/5555 — see docs/aie-debug-framework/TESTING_GUIDE.md"
+            echo "Usage: $0 [AIE_GEN] [--bootgen] [--rpu] [--dual-apu]"
+            echo "  Binary protocol TCP/5555 — see example/resnet_debug_adapter/README.md"
+            echo "  --dual-apu  Build resnet_debug_server_dual_apu.elf (relocated to 0x50000000)"
             exit 0
             ;;
         *) echo "Unknown option: $1"; exit 1 ;;
@@ -61,10 +64,19 @@ if [ ! -f ../build/libxaienginea72.a ]; then
     exit 1
 fi
 
-CC=aarch64-none-elf-gcc AR=aarch64-none-elf-ar \
-    make ARCH_DIR="${ARCH_DIR}" MCPU="${MCPU}" LIB_AIEBAREMETAL_NAME="${LIB_AIEBAREMETAL_NAME}"
+MAKE_TARGET="all"
+if [ -n "$DUAL_APU" ]; then
+    MAKE_TARGET="dual-apu"
+fi
 
-echo "Output: ./resnet_debug_server.elf"
+CC=aarch64-none-elf-gcc AR=aarch64-none-elf-ar \
+    make ${MAKE_TARGET} ARCH_DIR="${ARCH_DIR}" MCPU="${MCPU}" LIB_AIEBAREMETAL_NAME="${LIB_AIEBAREMETAL_NAME}"
+
+if [ -n "$DUAL_APU" ]; then
+    echo "Output: ./resnet_debug_server_dual_apu.elf"
+else
+    echo "Output: ./resnet_debug_server.elf"
+fi
 
 if [ -n "$BOOTGEN" ]; then
     echo "Generating BOOT.BIN with bootgen..."
