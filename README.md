@@ -1,77 +1,250 @@
-# aiedbg (Verified TCP Transport)
+# aiedbg
+A GDB-like interactive debug tool for AMD AIE (AI Engine) hardware.
 
-A GDB-like debug tool for AMD AIE hardware - **verified working transport layer**.
+Debug lock stalls, DMA hangs, stream switch misconfigurations, and core faults — with a host command interface. Today the supported path is baremetal TCP to a debug server on VEK280 lab hardware. 
 
-**Branch:** `verified-tcp-flow`
-**Version:** 1.0.0-verified
-**Wire Protocol:** v1.2 (stable)
-**Status:** Hardware verified on vek280-3, vek280-4
+Pure software, for humans and AI agents alike. aiedbg is a deterministic software tool with no AI or agent features internally. It reads registers, decodes hardware state, and produces structured output. Human engineers use it interactively (like GDB). AI agents (Cursor, Claude Code, Copilot) use it via MCP server, JSON mode, or Python API for automated debugging. Same core tool, different interfaces.
 
-## What's Verified
+## Current Working Features (Hardware Verified)
 
-This branch contains ONLY hardware-tested functionality:
 - TCP binary protocol to VEK280 baremetal debug server
 - Basic register and memory access
 - Core status scanning
 - Client deployment tools
-- Proven working end-to-end on lab hardware
 
-## Quick Start (Verified Flow)
+## Step 1: Install
 
-### 1. Install
 ```bash
 pip install --user .
 ```
 
-### 2. Deploy debug server to board
+This installs the `aie_debugger` package and makes the `python -m aie_debugger` available.
+
+## Step 2: Build and deploy debug server
+
+TCP to the debug server on the board; run `resnet_binary_client.py` from the farm host.
+
+### 2a. Build the debug server ELF
+```bash
+bash -l
+source /path/to/aiebaremetal/script/settings.sh 1
+cd example/resnet_debug_adapter
+./build.sh 2 --dual-apu
+```
+
+Output includes `resnet_debug_server_dual_apu.elf`.
+
+### 2b. Typical debugger attach (board already booted — no BOOT.BIN for attach)
+
+**Important:** The board should **already** be booted with your customer application (image programmed; ELF running your app on A72 #0). Then you only load the debug server ELF on the other A72 (default: A72 #1) so TCP `:5555` comes up without reprogramming the device.
+
+### 2c. Build a customer app (testkernel example)
+
+Use your normal BOOT.BIN + customer ELF flow. 
+
+One example I tested with is `tutorial/deploydemo/` in the **aiebaremetal**:
+```bash
+source /path/to/aiebaremetal/script/settings.sh 1
+
+pushd tutorial/deploydemo/dependency/aie && make compile && popd
+pushd tutorial/deploydemo/dependency && source ./genmetacpp.sh && source ./genbootbin.sh && popd
+cd tutorial/deploydemo
+source ./build_baremetal.sh
+source ./buildmeta.sh
+source ./buildmain.sh
+source ./buildlocalbspelf.sh
+```
+
+### 2d. Deploy — full lab automation 
+
+For deploydemo example setting up `BOOT.BIN` + customer ELF:
 ```bash
 python3 clients/aie_debug_attach.py \
-    --boot-bin your_app.BIN \
+    --boot-bin tutorial/deploydemo/dependency/testkernel.BIN \
+    --customer-elf tutorial/deploydemo/main.elf \
     --elf example/resnet_debug_adapter/resnet_debug_server_dual_apu.elf \
     --farm-host muscaria18 --board vek280-4
 ```
 
-### 3. SSH farm workflow (verified)
+**Generalized path usage of the script:**
 ```bash
-# Device info
+python3 clients/aie_debug_attach.py \
+    --boot-bin /path/to/your/application.BIN \
+    --customer-elf /path/to/your/customer.elf \
+    --elf example/resnet_debug_adapter/resnet_debug_server_dual_apu.elf \
+    --farm-host muscaria18 --board vek280-4
+```
+
+### 2e. If you have already booted the board, then attach debug server only and deploy: 
+```bash
+python3 clients/aie_debug_attach.py \
+    --elf example/resnet_debug_adapter/resnet_debug_server_dual_apu.elf \
+    --farm-host muscaria18 --board vek280-4
+```
+
+When **`--boot-bin`** and **`--customer-elf`** are provided, the script automates (same idea as `board_test_template.py`):
+
+1. Connects to systest, power cycles the board (`power 0`, `power 1`)
+2. Opens XSDB, `conn`, `tar 11`, `device program` **BOOT.BIN**
+3. Loads customer ELF on A72 #0 (`tar 6`, `rst -proc`, `dow -force`, `con`)
+4. Loads debug server ELF on A72 #1 (`tar 7`, `rst -proc`, `dow -force`, `con`)
+5. Copies `resnet_binary_client.py` to `~/` on the farm host
+6. Verifies TCP `:5555` connectivity
+
+### 2f. Confirm TCP is up
+
+**Quick check to see if the server is already running:**
+
+```bash
+python3 clients/aie_debug_attach.py --check-only --farm-host muscaria18
 ssh muscaria18 "python3 ~/resnet_binary_client.py 10.10.70.10 --info"
-
-# Register access
-ssh muscaria18 "python3 ~/resnet_binary_client.py 10.10.70.10 --read-reg 0 3 0x32004"
-
-# Core scanning
-ssh muscaria18 "python3 ~/resnet_binary_client.py 10.10.70.10 --scan-cores"
+```
+Expected output: (`rows` / `cols` come from the debug server (`CMD_GET_DEVICE_INFO`) on VEK280)
+```
+status=0x00 rows=11 cols=38 backend=resnet_binary
 ```
 
-### 4. Direct CLI usage (verified)
+
+## Step 3: Read and write registers
+
+The board is only reachable from the farm network, so from your workstation use `ssh muscaria18` and run the clients there (or wrap them in `ssh muscaria18 "…"`).
+
+### Option 1: `aie_debugger` on the farm host
+
+The pip-installed package runs as `python3 -m aie_debugger` and talks to the debug server over TCP using subcommands (`tile`, `scan`, `reg`, `mem`). **Setup:** from the repo root, run `pip install --user .` on the machine that will run the CLI (usually the farm host, or your laptop if you run it there).
+
+**Interactive SSH:**
 ```bash
-# From farm host with direct TCP access
-python3 -m aiedbg tile list --host 10.10.70.10
-python3 -m aiedbg scan cores --host 10.10.70.10
-python3 -m aiedbg reg read 0 3 0x32004 --host 10.10.70.10
-python3 -m aiedbg mem read 0x12345 16 --host 10.10.70.10
+ssh muscaria18
+python3 -m aie_debugger tile list --host 10.10.70.10
+python3 -m aie_debugger scan cores --host 10.10.70.10
+python3 -m aie_debugger reg read 0 3 0x32004 --host 10.10.70.10
+python3 -m aie_debugger reg write 0 3 0x32004 0xdeadbeef --host 10.10.70.10
+python3 -m aie_debugger mem read 0 3 0x0 16 --host 10.10.70.10
 ```
 
-## What's NOT in This Branch
+### Option 2: Use `resnet_binary_client.py`, provides simple Python TCP client for that protocol (--info, --read-reg, --scan-cores)
 
-For extended features, use the `extended-features` branch:
-- Lock debugging (`scan locks`)
-- DMA analysis (`scan dma`)
-- Performance bottlenecks (`scan performance`)
-- Python API (`AieDebugger` class)
-- JSON output (`--json` flag)
-- SSH proxy integration
+A small standalone Python script that connects to the debug server over TCP and exposes the protocol with flags such as `--info` and `--read-reg`. **Setup:** Python 3 on the farm host and the script where you run it (often `~/resnet_binary_client.py` after `aie_debug_attach.py` copies it); you do not need a pip install of `aiedbg` for this path.
 
-**This branch is for proven, tested, working functionality only.**
+**Interactive SSH:**
 
-## Architecture (Verified Components)
-
-```
-Farm Host (x86)                           VEK280 APU (baremetal, A72 #1)
-  resnet_binary_client.py  ──TCP:5555──►    debug_server.c
-  python3 -m aiedbg                         ├── binary_protocol.h
-                                            ├── aie_debug_handler.c
-                                            └── xaie_integration.c ──► XAie_Read32() ──► AIE
+```bash
+ssh muscaria18
+python3 ~/resnet_binary_client.py 10.10.70.10 --info
+python3 ~/resnet_binary_client.py 10.10.70.10 --read-reg 0 3 0x32004
+python3 ~/resnet_binary_client.py 10.10.70.10 --scan-cores
 ```
 
-Wire Protocol v1.2: 4 opcodes (device_info, read_reg, write_reg, read_mem)
+## Debugging with AI Agents
+
+aiedbg is designed for both human debugging and AI agent automation. The deterministic output makes it ideal for AI-assisted debugging workflows.
+
+### Debugging with an AI agent
+
+Example: Open a new Claude Code chat and tell it:
+
+> Read `example/resnet_debug_adapter/TCP_WITH_AI_AGENT.md`. The AIE app on vek280-4 is stuck. The debug server is running on the board at 10.10.70.10. Farm host is muscaria18. Use the TCP debug tools to read AIE registers and find the root cause.
+
+The agent will SSH to the farm host, run `resnet_binary_client.py` to read core status / locks / DMA / memory, and trace register findings back to the specific source code line causing the issue.
+
+The AI agent uses the same deterministic register interface that human engineers use, making debugging predictable and reproducible.
+
+#### Example flow: testkernel stuck app → debug server → agent root-cause
+
+1. **Break the app** — In **aiebaremetal** `example/testkernel/src/graph.cpp`, comment out `gr.run(1);`. The graph never starts, so later GMIO / `gr.wait()` can hang.
+
+2. **Build testkernel (VEK280 / Gen2)** — From the aiebaremetal tree:
+   ```bash
+   cd example/testkernel
+   source ./build.sh 2 -bootgen
+   ```
+   This runs `script/compile.sh` for that example and, with `-bootgen`, writes **`build/Vek280BOOT.BIN`** and leaves the APU ELF **`vek280.elf`** next to `build/` under `example/testkernel/`.
+
+3. **Deploy customer image + debug server** — Build the debug server ELF (**Step 2a**). From the **aiedbg** repo root, substitute your real trees for `/path/to/aiebaremetal` (full deploy + power-cycle + load both ELFs):
+
+   ```bash
+   cd /path/to/aiedbg
+   python3 clients/aie_debug_attach.py \
+       --boot-bin /path/to/aiebaremetal/example/testkernel/build/Vek280BOOT.BIN \
+       --customer-elf /path/to/aiebaremetal/example/testkernel/vek280.elf \
+       --elf /path/to/aiebaremetal/example/resnet_debug_adapter/resnet_debug_server_dual_apu.elf \
+       --farm-host muscaria18 --board vek280-4
+   ```
+
+   If the board already has the stuck image on A72 #0, attach only (**Step 2e**):
+
+   ```bash
+   cd /path/to/aiedbg
+   python3 clients/aie_debug_attach.py \
+       --elf /path/to/aiebaremetal/example/resnet_debug_adapter/resnet_debug_server_dual_apu.elf \
+       --farm-host muscaria18 --board vek280-4
+   ```
+
+   Then confirm TCP (**Step 2f**), e.g. `ssh muscaria18 "python3 ~/resnet_binary_client.py 10.10.70.10 --info"`.
+
+4. **Exact message for Claude Code** (paste into a new chat; adjust host/IP/board if yours differ):
+
+   > Read `example/resnet_debug_adapter/TCP_WITH_AI_AGENT.md` in the aiedbg repo. Repro: aiebaremetal `example/testkernel` built after commenting out `gr.run(1);` in `src/graph.cpp`; deployed `build/Vek280BOOT.BIN` + `vek280.elf` and attached `resnet_debug_server_dual_apu.elf`. Board **vek280-4** is stuck. Debug server **10.10.70.10:5555**. SSH to **muscaria18**, use `~/resnet_binary_client.py` and/or `python3 -m aie_debugger` (install aiedbg on the farm host with `pip install --user .` from the aiedbg tree if needed). Read AIE registers / core status and **explain the hang**: tie register evidence to the right lines in `example/testkernel/src/graph.cpp` (and graph init/run path).
+
+
+### Reminder: power off when you are done
+
+The attach flow often leaves the board on so TCP :5555 stays up. Release vek280-4 (or your board) for others:
+
+`systest vek280-4` on the systest host (substitute your board name).
+At `[vek280-4] Systest#` (not `xsdb%`), run `power 0`.
+
+## Future Implementation
+
+These are not in the current CLI/tooling as full features; they are tracked for later work (see **Future complete architecture** in [`architecture.md`](architecture.md)):
+
+- Call stack / backtrace (bt) with ELF symbol and source resolution
+- Global scans for locks and DMA (scan locks, scan dma) across the array
+- Lock debugging and DMA inspection decoders beyond raw register access
+- Stream switch analysis
+- Interactive REPL (GDB-like session with tile context)
+- CLI SSH proxy so the workstation can run aiedbg without manual SSH
+- aiedbg deploy wrapping attach automation
+- QEMU / xsdb alternate backends (today: baremetal TCP only)
+- MCP server package in-repo (optional future; see Agent and automation interfaces)
+
+## Agent and automation interfaces
+
+Today: the Python agent lab path is integrated (SSH to farm + `resnet_binary_client.py` / TCP). `aiedbg.mcp_server` and `aiedbg.api.AieDebugger` are not in the repo yet.
+
+| Mode | Use case | Example | Status |
+|------|----------|---------|---------|
+| MCP Server | Cursor, Claude Code — native tool calls | `python -m aiedbg.mcp_server` | Not shipped (optional later) |
+| CLI --json | Scripts, CI, agents parsing stdout | `python3 -m aie_debugger --json --host IP scan cores` (or `--target baremetal://IP`) | Works for tile list, scan cores, reg, mem; extend coverage & schema as we go |
+| Python API | Import and call from your code | `from aie_debugger.baremetal import read_reg, get_device_info, …` | Module API today (TCP helpers). A unified high-level façade is planned, not implemented on this branch |
+
+### Optional later - Quick MCP setup (Cursor) — for when an MCP server exists:
+
+```json
+{
+  "mcpServers": {
+    "aiedbg": {
+      "command": "python",
+      "args": ["-m", "aiedbg.mcp_server"],
+      "env": {"AIEDBG_BACKEND": "qemu", "AIEDBG_HOST": "localhost", "AIEDBG_PORT": "5555"}
+    }
+  }
+}
+```
+
+Then an agent could call tools such as `aiedbg_scan_locks`, `aiedbg_core_status`, `aiedbg_backtrace`, etc., with structured JSON (subject to what we actually implement).
+
+## Current focus
+
+### Working now
+
+- **Python agent integration (SSH path)**: agents use SSH + `resnet_binary_client.py` on the farm host against the baremetal debug server — see **Debugging with an AI agent** above.
+- **Python module API**: `from aie_debugger.baremetal import …` (same protocol as the CLI; use when you import the package on a machine with TCP to the board).
+
+### In progress / near term
+
+- **Long-run CLI** — easier to start and use day to day.
+- **CLI --json** — machine-readable output for scripts and agents; align CLI and aiedbg on a JSON-shaped request/response story for commands (tile list, scan cores, reg/mem, etc.).
+- **Launch debug core** — streamline bringing up the debug server + attaching (related: `aie_debug_attach.py`, future `aiedbg deploy`-style flow in docs).
+

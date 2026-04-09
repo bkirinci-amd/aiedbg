@@ -1,4 +1,4 @@
-"""python3 -m aiedbg — see docs/aie-debug-framework/aiedbg-cli-spec.md."""
+"""python3 -m aie_debugger — see docs/aie-debug-framework/aiedbg-cli-spec.md (CLI name in --help: aiedbg)."""
 
 from __future__ import annotations
 

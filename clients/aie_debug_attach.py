@@ -1,9 +1,15 @@
 #!/usr/bin/env python3
 """AIE Debug Attach — deploy the TCP debug server ELF on a VEK280 A72 core.
 
-The board must already be booted with a customer application (BOOT.BIN + ELF).
-This script does NOT use device program or BOOT.BIN — it attaches a debug server
-ELF via ``dow -force`` to a specific A72 core and verifies TCP connectivity.
+**Recommended workflow:** the board is already running your customer application
+(BOOT.BIN + ELF already programmed and running). In that case you pass only
+``--elf`` (debug server); the script loads it on the chosen A72 with ``dow -force``
+and does **not** need ``--boot-bin`` / ``--customer-elf``.
+
+**Optional full lab flow:** pass ``--boot-bin`` and ``--customer-elf`` together
+to power-cycle, ``device program`` the BOOT.BIN in XSDB, load the customer ELF on
+A72 #0, then attach the debug server ELF (e.g. on A72 #1). Use that when the
+board is not already booted with your app.
 
 Two modes:
   - Dual-core (default --apu-core 1): loads resnet_debug_server_dual_apu.elf on A72 #1

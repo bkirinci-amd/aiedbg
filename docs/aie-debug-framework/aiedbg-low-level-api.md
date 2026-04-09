@@ -5,7 +5,7 @@
 
 **Normative implementation (read the code):** `example/resnet_debug_adapter/src/binary_protocol.h`, `example/resnet_debug_adapter/src/debug_server.c`, `example/aie_lwip_debug_server/src/aie_debug_handler.c`, `example/aie_lwip_debug_server/src/xaie_integration.c`.
 
-**Host Python (pick one — same framing, same opcodes):** `clients/resnet_binary_client.py` (lab script) or `aiedbg/baremetal.py` / `python3 -m aiedbg` (CLI + `--json` + import API; see `aiedbg-cli-spec.md`).
+**Host Python (pick one — same framing, same opcodes):** `clients/resnet_binary_client.py` (lab script) or `aie_debugger/baremetal.py` / `python3 -m aie_debugger` (CLI + `--json` + import API; see [aiedbg-cli-spec.md](aiedbg-cli-spec.md)).
 
 ---
 
@@ -145,7 +145,7 @@ All multi-byte fields `uint32_t` unless noted.
 
 ## 9. Planned protocol changes (WIP)
 
-Based on the development plan (`aiedbg-development-plan.md`), the following may affect the wire protocol:
+Based on the **roadmap** in root [`architecture.md`](../../architecture.md) (*Future complete architecture* / README *Future implementation*), the following may affect the wire protocol:
 
 **No new opcodes needed for:**
 - Core decoder, lock decoder, DMA decoder — these are host-side Python that issue multiple `READ_REG` calls and interpret the results. No firmware changes.
