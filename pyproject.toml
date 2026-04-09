@@ -1,0 +1,20 @@
+[build-system]
+requires = ["hatchling>=1.18"]
+build-backend = "hatchling.build"
+
+[project]
+name = "aiedbg"
+version = "0.1.0"
+description = "AIE baremetal TCP debug: CLI, lab clients, and attach automation"
+readme = "README.md"
+requires-python = ">=3.8"
+dependencies = []
+
+[project.optional-dependencies]
+attach = ["pexpect>=4.8"]
+
+[project.scripts]
+aiedbg = "aiedbg.__main__:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["aiedbg"]
