@@ -1,6 +1,27 @@
 # AIEdbg — architecture
 
-**Status:** April 2026. Phase 0 (transport) complete; knowledge layer next.
+**Status:** April 2026. Phase 0 (transport) complete; **Phase 1 (knowledge layer) implemented**.
+
+## Current Working Architecture (April 2026)
+
+The working development flow described in `README.md` is implemented and hardware-verified:
+
+```
+Farm Host (x86)                           VEK280 APU (baremetal, A72 #1)
+  resnet_binary_client.py  ──TCP:5555──►    debug_server.c
+  python3 -m aiedbg                         ├── binary_protocol.h
+  from aiedbg.api import AieDebugger        ├── aie_debug_handler.c
+                                            └── xaie_integration.c ──► XAie_Read32() ──► AIE
+```
+
+**What works today:**
+- SSH to farm host + TCP binary protocol to VEK280
+- `aiedbg scan locks`, `aiedbg scan dma`, `aiedbg scan performance` with `--json`
+- Python API: `AieDebugger` class with comprehensive methods
+- Knowledge layer: 6 modules (core, lock, DMA decoders + ELF/stack analysis)
+- 78 tests covering all functionality
+
+**For current implementation details:** See `CURRENT_IMPLEMENTATION_STATUS.md` in repo root.
 
 ---
 
@@ -21,7 +42,7 @@ Two Python entry points drive the same server:
 | Entry point | Style | Use case |
 |-------------|-------|----------|
 | `clients/resnet_binary_client.py` | Flat flags (`--info`, `--read-reg`, `--read`) | Lab, quick checks, AI agent SSH one-liners |
-| `python3 -m aiedbg` | Subcommands (`tile list`, `scan cores`, `reg read`) | Structured output, `--json`, `import aiedbg.baremetal` |
+| `python3 -m aiedbg` or `aiedbg` (after `pip install .`) | Subcommands (`tile list`, `scan cores`, `reg read`) | Structured output, `--json`, `import aiedbg.baremetal`. Requires direct TCP to board (often farm host; no SSH proxy yet). |
 
 Both use identical TCP :5555 binary framing defined in `binary_protocol.h`.
 
@@ -66,7 +87,6 @@ The aiedbg repo README was originally a vision doc. This section tracks what it 
 | Feature | What's needed | Notes |
 |---------|--------------|-------|
 | MCP server (`python -m aiedbg.mcp_server`) | `mcp_server.py` exposing tools like `aiedbg_scan_locks` | On pause — agents use `--json` CLI and `aiedbg.baremetal` imports instead |
-| QEMU backend (`AIEDBG_BACKEND=qemu`) | A backend that talks to QEMU's AIE model instead of real hardware | Not started — baremetal VEK280 is the only backend |
 | XsdbBackend | Maps `read_reg` to `mrd -force` over a TCL server connection | Planned after decoders |
 | Backend ABC | Abstract base class so decoders work against any backend | Refactor when XsdbBackend is needed |
 

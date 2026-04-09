@@ -7,7 +7,7 @@ import json
 import os
 import sys
 
-from aiedbg.baremetal import (
+from aie_debugger.baremetal import (
     DeviceInfo,
     ProtocolError,
     get_device_info,
@@ -19,12 +19,12 @@ from aiedbg.baremetal import (
     write_reg,
     write_reg_mmio,
 )
-from aiedbg.core_status import (
+from aie_debugger.core_status import (
     CORE_STATUS_OFFSET,
     flags_from_core_status,
     summarize_core_status,
 )
-from aiedbg.tile_map import enumerate_tiles
+from aie_debugger.tile_map import enumerate_tiles
 
 _KIND_LABEL = {"shim": "Shim", "memtile": "MemTile", "aie": "AIE", "unknown": "Unknown"}
 

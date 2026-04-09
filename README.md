@@ -1,51 +1,77 @@
-# aiedbg
+# aiedbg (Verified TCP Transport)
 
-A GDB-like interactive debug tool for AMD AIE (AI Engine) hardware.
+A GDB-like debug tool for AMD AIE hardware - **verified working transport layer**.
 
-Debug lock stalls, DMA hangs, stream switch misconfigurations, and core faults -- with a unified command interface that works against both real hardware (via xsdb) and simulation (via QEMU).
+**Branch:** `verified-tcp-flow`
+**Version:** 1.0.0-verified
+**Wire Protocol:** v1.2 (stable)
+**Status:** Hardware verified on vek280-3, vek280-4
 
-**Pure software, for humans and AI agents alike.** aiedbg is a deterministic software tool with no AI or agent features internally. It reads registers, decodes hardware state, and produces structured output. Human engineers use it interactively (like GDB). AI agents (Cursor, Claude Code, Copilot) use it via MCP server, JSON mode, or Python API for automated debugging. Same core tool, different interfaces.
+## What's Verified
 
-## Features
+This branch contains ONLY hardware-tested functionality:
+- TCP binary protocol to VEK280 baremetal debug server
+- Basic register and memory access
+- Core status scanning
+- Client deployment tools
+- Proven working end-to-end on lab hardware
 
-- **Tile-based navigation** -- `tile 0,3` to switch context, then inspect core, locks, DMA, stream switch
-- **Lock debugging** -- scan all tiles for stuck locks, inspect individual lock values
-- **DMA inspection** -- view channel status, BD chains, transfer progress, stall reasons
-- **Stream switch analysis** -- decode circuit-switched and packet-switched routes per tile
-- **Call stack** -- `bt` to get a full backtrace with ELF symbol and DWARF source line resolution
-- **Dual backend** -- same commands work against xsdb (real HW) or QEMU (simulated)
-- **Global scans** -- `scan locks`, `scan dma`, `scan cores` across the entire AIE array
+## Quick Start (Verified Flow)
 
-## AI/Agent Integration
-
-aiedbg exposes three access modes for AI agents:
-
-| Mode | Use case | Example |
-|------|----------|---------|
-| **MCP Server** | Cursor, Claude Code -- agent calls tools natively | `python -m aiedbg.mcp_server` |
-| **CLI --json** | Shell-based agents, scripts, CI/CD | `aiedbg --json scan locks` |
-| **Python API** | Python agent frameworks, custom toolchains | `from aiedbg.api import AieDebugger` |
-
-**Quick MCP setup (Cursor):** Add to `~/.cursor/mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "aiedbg": {
-      "command": "python",
-      "args": ["-m", "aiedbg.mcp_server"],
-      "env": {"AIEDBG_BACKEND": "qemu", "AIEDBG_HOST": "localhost", "AIEDBG_PORT": "5555"}
-    }
-  }
-}
+### 1. Install
+```bash
+pip install --user .
 ```
 
-Then the AI agent can call `aiedbg_scan_locks`, `aiedbg_core_status`, `aiedbg_backtrace`, etc. as native MCP tools with structured JSON input/output.
+### 2. Deploy debug server to board
+```bash
+python3 clients/aie_debug_attach.py \
+    --boot-bin your_app.BIN \
+    --elf example/resnet_debug_adapter/resnet_debug_server_dual_apu.elf \
+    --farm-host muscaria18 --board vek280-4
+```
 
-## Architecture
+### 3. SSH farm workflow (verified)
+```bash
+# Device info
+ssh muscaria18 "python3 ~/resnet_binary_client.py 10.10.70.10 --info"
 
-See [architecture.md](architecture.md) for the full design document.
+# Register access
+ssh muscaria18 "python3 ~/resnet_binary_client.py 10.10.70.10 --read-reg 0 3 0x32004"
 
-## Status
+# Core scanning
+ssh muscaria18 "python3 ~/resnet_binary_client.py 10.10.70.10 --scan-cores"
+```
 
-Under active development. See [architecture.md](architecture.md) for the design.
+### 4. Direct CLI usage (verified)
+```bash
+# From farm host with direct TCP access
+python3 -m aiedbg tile list --host 10.10.70.10
+python3 -m aiedbg scan cores --host 10.10.70.10
+python3 -m aiedbg reg read 0 3 0x32004 --host 10.10.70.10
+python3 -m aiedbg mem read 0x12345 16 --host 10.10.70.10
+```
+
+## What's NOT in This Branch
+
+For extended features, use the `extended-features` branch:
+- Lock debugging (`scan locks`)
+- DMA analysis (`scan dma`)
+- Performance bottlenecks (`scan performance`)
+- Python API (`AieDebugger` class)
+- JSON output (`--json` flag)
+- SSH proxy integration
+
+**This branch is for proven, tested, working functionality only.**
+
+## Architecture (Verified Components)
+
+```
+Farm Host (x86)                           VEK280 APU (baremetal, A72 #1)
+  resnet_binary_client.py  ──TCP:5555──►    debug_server.c
+  python3 -m aiedbg                         ├── binary_protocol.h
+                                            ├── aie_debug_handler.c
+                                            └── xaie_integration.c ──► XAie_Read32() ──► AIE
+```
+
+Wire Protocol v1.2: 4 opcodes (device_info, read_reg, write_reg, read_mem)
