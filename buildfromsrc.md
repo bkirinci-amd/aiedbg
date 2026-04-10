@@ -1,38 +1,40 @@
 # Building aiedbg components from source
 
-Use this guide when you need to **compile** the baremetal debug server ELF or a **customer application** image. If a real prebuilt server ELF is already in **`release/`**, you can skip **§1** — see [`release/README.md`](release/README.md) and [`README.md`](README.md).
+Use this guide when you need to **compile** the baremetal debug server ELF or a **customer application** image. If **`release/resnet_debug_server_dual_apu.elf`** is already committed, you can skip the debug-server build section below — see the main [`README.md`](README.md) section **Prebuilt debug server**.
 
 ---
 
 ## 1. Debug server ELF (`resnet_debug_server_dual_apu.elf`)
 
-Use this when **`release/`** does **not** yet hold the prebuilt you need (e.g. you are the maintainer refreshing it, or you use an unreleased board build). **After** you build, copy the ELF into **`release/`** under a name from [`release/README.md`](release/README.md) so others can skip Vitis.
+Use this when **`release/resnet_debug_server_dual_apu.elf`** is missing or you need to refresh it. **After** you build, publish into **`release/`** so others can skip Vitis.
 
-Requires a **Vitis** environment and the **aiebaremetal** tree (paths below are examples).
+Requires a **Vitis** environment and the **aiebaremetal** tree (not the **aiedbg** repo). Paths below are examples.
+
+From the **aiebaremetal** repository root:
 
 ```bash
 bash -l
 source /path/to/aiebaremetal/script/settings.sh 1
-cd /path/to/aiedbg/example/resnet_debug_adapter
+cd example/resnet_debug_adapter
 ./build.sh 2 --dual-apu
 ```
 
-Artifact — copy into **`release/`** using the canonical name or a board alias (**[release/README.md](release/README.md)** lists accepted filenames):
+Artifact (under **aiebaremetal**): **`example/resnet_debug_adapter/resnet_debug_server_dual_apu.elf`**. Copy into the **aiedbg** repo as **`release/resnet_debug_server_dual_apu.elf`**. Optionally add **`release/example_boot.bin`** and **`release/example_customer.elf`** for a documented try-it flow (**[README.md](README.md)** — Prebuilt / Deploy).
 
-- `resnet_debug_server_dual_apu.elf` (typical **`./build.sh 2 --dual-apu`** output; see `example/resnet_debug_adapter/`)
-
-**Publish to `release/` (commit for everyone):** from the repo root after a successful build:
+**Publish into aiedbg `release/` (commit for everyone):** from the **aiedbg** repo root after a successful **aiebaremetal** build:
 
 ```bash
-./scripts/publish_release_elf.sh
-# or: ./scripts/publish_release_elf.sh /path/to/built.elf release/vek280_debug_server.elf
-git add release/*.elf
+cd /path/to/aiedbg
+./scripts/publish_release_elf.sh /path/to/aiebaremetal/example/resnet_debug_adapter/resnet_debug_server_dual_apu.elf
+# or: export AIE_BAREMETAL_ROOT=/path/to/aiebaremetal && ./scripts/publish_release_elf.sh
+git add release/resnet_debug_server_dual_apu.elf
+# optional try-it images: git add release/example_boot.bin release/example_customer.elf
 git commit -m "release: add prebuilt debug server ELF"
 ```
 
 Use **Git LFS** if your policy requires it for large binaries.
 
-**Note:** Boot the board with your **customer app** on A72 #0 before loading this ELF on **A72 #1** so TCP **:5555** comes up without reprogramming the full device (see **[README.full.md](README.full.md)** attach section).
+**Note:** Boot the board with your **customer app** on A72 #0 before loading this ELF on **A72 #1** so TCP **:5555** comes up without reprogramming the full device (see main **[README.md](README.md) § Deploy**).
 
 ---
 
@@ -51,7 +53,7 @@ source ./buildmain.sh
 source ./buildlocalbspelf.sh
 ```
 
-Use the resulting **BOOT.BIN** and customer ELF with `clients/aie_debug_attach.py` as in **[README.full.md](README.full.md)**.
+Use the resulting **BOOT.BIN** and customer ELF with **`clients/aie_debug_attach.py`** as in **[README.md](README.md)** (Deploy).
 
 ---
 
@@ -66,6 +68,7 @@ python3 -m pip install --user -e ".[attach]"
 
 ## See also
 
-- **[README.md](README.md)** — install from Git, **`release/`**, **`aiedbg-deploy`**, run commands  
-- **[README.full.md](README.full.md)** — long manual (both TCP clients, agents, futures)  
+- **[README.md](README.md)** — install, deploy, run, Claude Code prompt  
+- **[README_Long.md](README_Long.md)** — extended lab manual and futures  
+- **[README.full.md](README.full.md)** — older full manual snapshot (commit `a5ddccb`)  
 - **[architecture.md](architecture.md)** — design and wire protocol summary  

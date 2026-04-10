@@ -1,13 +1,12 @@
 # aiedbg Architecture
 
-**Branch:** `verified-tcp-flow`  
-**Scope:** This document describes **what is implemented and lab-verified today**, and **how that fits a longer-term, full aiedbg architecture** (interactive CLI, multiple backends, rich knowledge layer).  
-**Companion:** Step-by-step usage is in [`README.md`](README.md).  
-**Wire protocol (namesake v1.2):** opcodes `0x01`–`0x04` in `example/resnet_debug_adapter/src/binary_protocol.h`.
+**Scope:** What this repo **implements** now vs what is **planned** (interactive CLI, more backends, richer decoders).  
+**Companion:** [`README.md`](README.md) (install / deploy / run), [`README_Long.md`](README_Long.md) (extended manual), [`README.full.md`](README.full.md) (snapshot at commit `a5ddccb`), [`buildfromsrc.md`](buildfromsrc.md), [`docs/aie-debug-framework/`](docs/aie-debug-framework/).  
+**Wire protocol (v1.2):** opcodes `0x01`–`0x04` in `example/resnet_debug_adapter/src/binary_protocol.h`.
 
 ---
 
-A GDB-like debug tool for **AMD AIE (AI Engine)** hardware. The **goal** is to make the AIE array a **white box**: inspect cores, and—**in the full vision**—locks, DMA, stream switches, and call stacks across tiles. On **`verified-tcp-flow`**, the **hardware-proven** path is **baremetal TCP** from a **farm host** to a **debug server** on **VEK280**.
+A GDB-like tool for **AMD AIE**: **today** you get deterministic **TCP :5555** access (device info, regs, tile memory) plus **tile / core-status** decode; **later** — locks, DMA, stream switch, stacks. Lab proof is **VEK280-centric**; **`release/`** may hold board-named ELFs that use the **same** on-wire protocol.
 
 ---
 
@@ -17,16 +16,16 @@ aiedbg is a **pure software** tool. It contains **no** embedded LLM, no machine 
 
 aiedbg is meant to serve **two classes of users** (same idea as GDB: one engine, multiple surfaces):
 
-| Audience | How they use it **today** (`verified-tcp-flow`) | How they use it **in the full vision** |
-|----------|--------------------------------------------------|----------------------------------------|
-| **Human engineers** | Subcommand CLI (`python3 -m aie_debugger …`) or `resnet_binary_client.py` on the farm host; often wrapped in `ssh` from a laptop | Rich **interactive** CLI (tile context, history, completion—e.g. prompt_toolkit) |
-| **AI agents / automation** | **JSON** mode on the verified CLI, scriptable `resnet_binary_client.py`, or `import aie_debugger.baremetal` | Same, plus **optional MCP server** and a higher-level Python API |
+| Audience | **Today** | **Full vision** |
+|----------|-----------|------------------|
+| **Human engineers** | `python3 -m aiedbg …`, **`aiedbg-deploy`** / **`lab_deploy_cli.py`**, **`resnet_binary_client.py`** on the farm; often `ssh` | Interactive REPL, tile context |
+| **AI agents / automation** | **`--json`**, **`resnet_binary_client.py`**, **`import aiedbg.baremetal`** | Same + optional **MCP**, higher-level API |
 
 **Separation of concerns**
 
 | Concern | Where it lives |
 |---------|----------------|
-| Register I/O, framing, deterministic decode | aiedbg / `aie_debugger` (**no AI**) |
+| Register I/O, framing, deterministic decode | aiedbg / `aiedbg` (**no AI**) |
 | Interactive exploration | Human (CLI / SSH session) |
 | Reasoning about root cause | Human or **external** agent (uses tool output) |
 | Tile geometry rules (row → shim / memtile / AIE) | Encoded as data + code (`tile_map.py`) |
@@ -37,13 +36,13 @@ aiedbg is meant to serve **two classes of users** (same idea as GDB: one engine,
 
 ## Overview
 
-### Today (verified): baremetal TCP on VEK280
+### Today: baremetal TCP (lab: VEK280-class)
 
-The lab-verified stack is:
+**Workstation** → **SSH** → **Farm host** (L2) → **TCP :5555** → **debug server** on **A72** → **XAie** → **AIE**.
 
-**Workstation** → **SSH** → **Farm host** (L2 to board) → **TCP :5555** → **Baremetal debug server** on **A72** → **XAie** → **AIE array**.
+**Tile I/O** uses only **`binary_protocol.h`** framing — **not** JSON-RPC on the wire.
 
-There is **no** xsdb TCL backend and **no** JSON-RPC agent protocol in this branch. The on-board server speaks the **length-prefixed binary protocol** in `binary_protocol.h`.
+**XSDB** is used inside **`aie_debug_attach.py`** to **program** the board (ELF/BOOT.BIN). That is **bring-up**, not the register-read **backend** for **`aiedbg`**.
 
 ### Future (complete architecture)
 
@@ -51,11 +50,11 @@ The **target** architecture adds:
 
 - A **formal backend interface** (multiple transports: xsdb, QEMU/agent, and the **existing** binary TCP path as one backend).
 - A **full knowledge layer** (locks, DMA, stream switch, core PC/SP, stack unwinding, ELF/DWARF).
-- An **interactive**, tile-scoped CLI and **global** commands such as `scan locks` / `scan dma` across the array (see **Future complete architecture** at the end of this file and the README *Future implementation* list).
+- An **interactive**, tile-scoped CLI and **global** commands such as `scan locks` / `scan dma` (see end of this file and [`README.full.md`](README.full.md) *Future Implementation*).
 
 ---
 
-## System architecture — today (`verified-tcp-flow`)
+## System architecture — today
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
@@ -65,15 +64,15 @@ The **target** architecture adds:
 │  ┌──────────────────────────────────────────────────────────────────┐  │
 │  │  Farm host (x86) — must route to board L2                        │  │
 │  │                                                                   │  │
-│  │   python3 -m aie_debugger …   ──┐                                │  │
-│  │   resnet_binary_client.py …  ──┼── TCP :5555                     │  │
-│  │   (from aie_debugger.baremetal) │                                │  │
+│  │   python3 -m aiedbg …        ──┐                             │  │
+│  │   resnet_binary_client.py …  ──┼── TCP :5555                 │  │
+│  │   (aiedbg.baremetal)          │                             │  │
 │  └─────────────────────────────────┼────────────────────────────────┘  │
 └────────────────────────────────────┼──────────────────────────────────┘
                                      │
                                      ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  VEK280 — Cortex-A72 (e.g. core #1) baremetal                           │
+│  Versal APU — A72 baremetal (e.g. VEK280 lab)                             │
 │  ┌──────────────────────────────────────────────────────────────────┐  │
 │  │  debug_server.c  +  binary_protocol.h                            │  │
 │  │  lwIP TCP, length-prefixed frames, opcodes 0x01–0x04             │  │
@@ -84,13 +83,15 @@ The **target** architecture adds:
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
-**Deploy / attach:** `clients/aie_debug_attach.py` (systest, XSDB, load debug ELF, copy `resnet_binary_client.py` to `~/` on the farm). Details: [`README.md`](README.md) Step 2.
+**Deploy:** **`scripts/lab_deploy_cli.py`** or **`aiedbg-deploy`** (`aiedbg/deploy.py`) → resolve ELF from **`release/resnet_debug_server_dual_apu.elf`** or **`example/resnet_debug_adapter/resnet_debug_server_dual_apu.elf`** → **`clients/aie_debug_attach.py`** (systest, XSDB, **:5555** check, copy **`resnet_binary_client.py`** to **`~/`**). [`README.md`](README.md), [`README_Long.md`](README_Long.md).
+
+**`pip` wheel:** [`pyproject.toml`](pyproject.toml) **`force-include`** ships **`aiedbg/`** + **`scripts/lab_deploy_cli.py`** + **`clients/*.py`** so **`aiedbg-deploy`** works after install. Prebuilt **`release/*.elf`** is **not** in the wheel unless explicitly **`force-include`**d.
 
 ---
 
 ## System architecture — target (future complete)
 
-*This is the **directional** picture (aligned with the original aiedbg vision doc). Only subsets exist on `verified-tcp-flow` today.*
+*Directional only; only pieces of this exist today.*
 
 ```
                     ┌─────────────────────┐
@@ -133,7 +134,7 @@ The **target** architecture adds:
 ## Data flow — today (example: `scan cores`)
 
 ```
-User / agent:  python3 -m aie_debugger scan cores --host BOARD_IP
+User / agent:  python3 -m aiedbg scan cores --host BOARD_IP
         │
         ▼
   __main__.py  →  get_device_info (opcode 0x01)
@@ -150,7 +151,7 @@ User / agent:  python3 -m aie_debugger scan cores --host BOARD_IP
 
 ## Data flow — future (example: `locks` in tile context)
 
-*Not implemented on `verified-tcp-flow`.*
+*Not implemented today.*
 
 ```
 User: "locks" at tile(0,3) prompt
@@ -173,7 +174,7 @@ User: "locks" at tile(0,3) prompt
 
 | Aspect | Today | Future (complete architecture) |
 |--------|--------|---------------------------------|
-| Implementation | `aie_debugger/__main__.py` (argparse); program name in help: `aiedbg` | Interactive REPL, tile-scoped prompts, tab completion |
+| Implementation | `aiedbg/__main__.py` (argparse) | Interactive REPL, tile-scoped prompts |
 | Navigation | Per-invocation subcommands (`tile list`, `scan cores`, `reg …`, `mem read …`) | `tile <c>,<r>` context, `back`, global `scan locks` / `scan dma` |
 | Output | Human text + optional `--json` | Rich text + JSON + optional MCP tool payloads |
 
@@ -207,7 +208,7 @@ Register addressing **today** follows the **binary protocol**: tile `(col, row)`
 
 | Aspect | Today | Future |
 |--------|--------|--------|
-| Abstraction | **Concrete** TCP client in `aie_debugger/baremetal.py` (no ABC) | `Backend` ABC; pluggable xsdb / agent / TCP |
+| Abstraction | **Concrete** TCP client in `aiedbg/baremetal.py` (no ABC) | `Backend` ABC; pluggable xsdb / agent / TCP |
 | Protocol | **Binary** length-prefixed, opcodes `0x01`–`0x04` | Same path remains valid; optional extra opcodes only if **firmware and host** both adopt them |
 | On-board | `debug_server.c` (lwIP), **not** JSON-RPC | Optional QEMU JSON-RPC **agent** is a **different** shape than today’s server |
 
@@ -221,9 +222,9 @@ Register addressing **today** follows the **binary protocol**: tile `(col, row)`
 
 ---
 
-### 5. xsdb backend *(future)*
+### 5. xsdb as tile MMIO backend *(future)*
 
-Connect x86 aiedbg to **xsdb TCL** over TCP; map `read_reg` / `write_reg` to memory reads/writes in the AIE address map. **Not** in `verified-tcp-flow`.
+Optional host path: **`aiedbg`** drives **xsdb TCL** for reads/writes (separate from **`aie_debug_attach.py`**, which uses XSDB only to **flash** the TCP server). **Not implemented** today.
 
 ---
 
@@ -279,19 +280,25 @@ Values **typical** for verified lab boards; **authoritative** numbers always com
 ```
 aiedbg/
 ├── README.md
-├── architecture.md              # This document
-├── pyproject.toml               # pip install (package name: aiedbg; imports: aie_debugger)
-├── aie_debugger/
-│   ├── __main__.py              # CLI (verified commands, --json)
-│   ├── baremetal.py             # TCP binary client
+├── README.full.md
+├── buildfromsrc.md
+├── architecture.md
+├── pyproject.toml
+├── aiedbg/
+│   ├── __main__.py              # CLI
+│   ├── deploy.py                # aiedbg-deploy → lab_deploy_cli
+│   ├── baremetal.py
 │   ├── tile_map.py
 │   ├── core_status.py
-│   └── …                        # other modules as present on branch
+│   └── cli.py
+├── scripts/
+│   └── lab_deploy_cli.py
+├── release/                     # prebuilt ELF(s); optional example_boot.bin / example_customer.elf
 ├── clients/
 │   ├── aie_debug_attach.py
 │   └── resnet_binary_client.py
-├── example/resnet_debug_adapter/ # debug server ELF build
-├── docs/aie-debug-framework/     # README index, CLI spec, low-level API, solutions analysis
+├── example/resnet_debug_adapter/
+├── docs/aie-debug-framework/
 └── tests/
 ```
 
@@ -337,18 +344,23 @@ aiedbg/
 ## Verified workflows (commands)
 
 ```bash
-# Build dual-APU debug server ELF
-cd example/resnet_debug_adapter && ./build.sh 2 --dual-apu
+# Build server ELF in aiebaremetal (or commit release/resnet_debug_server_dual_apu.elf — see README.md)
+cd /path/to/aiebaremetal/example/resnet_debug_adapter && ./build.sh 2 --dual-apu
 
-# Attach debug server (board already booted with customer app — typical)
+# Deploy (shortcut: picks release/ then example/)
+aiedbg-deploy --farm-host muscaria18 --board vek280-4
+# or: python3 scripts/lab_deploy_cli.py --farm-host muscaria18 --board vek280-4
+# or direct attach:
 python3 clients/aie_debug_attach.py \
-    --elf example/resnet_debug_adapter/resnet_debug_server_dual_apu.elf \
-    --farm-host muscaria17 --board vek280-3
+    --elf release/resnet_debug_server_dual_apu.elf \
+    --farm-host muscaria18 --board vek280-4
 
-# From farm (or ssh wrapped)
+# From farm (or ssh)
 python3 ~/resnet_binary_client.py 10.10.70.10 --info
-python3 -m aie_debugger tile list --host 10.10.70.10
-python3 -m aie_debugger scan cores --host 10.10.70.10
+python3 -m aiedbg tile list --host 10.10.70.10
+python3 -m aiedbg scan cores --host 10.10.70.10
+python3 -m aiedbg reg --host 10.10.70.10 read 0 3 0x32004
+python3 -m aiedbg -t baremetal://10.10.70.10 mem read 0 3 0x0 16
 ```
 
 ---
@@ -371,7 +383,7 @@ python3 -m aie_debugger scan cores --host 10.10.70.10
 
 ## Future complete architecture (summary)
 
-Aligned with [`README.md`](README.md) *Future implementation*:
+Aligned with [`README.full.md`](README.full.md) *Future Implementation*:
 
 - **Call stack / backtrace** with ELF symbols and source correlation.  
 - **Global scans** and **rich decoders** for locks, DMA, stream switches (beyond ad-hoc `reg read`).  

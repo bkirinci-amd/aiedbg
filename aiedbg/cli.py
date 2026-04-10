@@ -6,7 +6,7 @@ The Batch-1 stub that only implemented ``tile list`` was removed — it broke ``
 
 from __future__ import annotations
 
-from aie_debugger.__main__ import main
+from aiedbg.__main__ import main
 
 __all__ = ["main", "handle_tile_list"]
 
@@ -17,7 +17,7 @@ def handle_tile_list(args: dict) -> dict:
     Used by ``tests/test_cli.py``. Production code uses ``aiedbg tile list`` with
     ``--host`` / ``--target`` / ``AIEDBG_TARGET``.
     """
-    from aie_debugger.tile_map import enumerate_tiles
+    from aiedbg.tile_map import enumerate_tiles
 
     target = args.get("target", "")
     if not str(target).startswith("test://"):

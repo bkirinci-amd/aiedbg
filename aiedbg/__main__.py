@@ -1,4 +1,4 @@
-"""python3 -m aie_debugger — see docs/aie-debug-framework/aiedbg-cli-spec.md (CLI name in --help: aiedbg)."""
+"""python3 -m aiedbg — see docs/aie-debug-framework/aiedbg-cli-spec.md."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import json
 import os
 import sys
 
-from aie_debugger.baremetal import (
+from aiedbg.baremetal import (
     DeviceInfo,
     ProtocolError,
     get_device_info,
@@ -19,12 +19,12 @@ from aie_debugger.baremetal import (
     write_reg,
     write_reg_mmio,
 )
-from aie_debugger.core_status import (
+from aiedbg.core_status import (
     CORE_STATUS_OFFSET,
     flags_from_core_status,
     summarize_core_status,
 )
-from aie_debugger.tile_map import enumerate_tiles
+from aiedbg.tile_map import enumerate_tiles
 
 _KIND_LABEL = {"shim": "Shim", "memtile": "MemTile", "aie": "AIE", "unknown": "Unknown"}
 
@@ -135,6 +135,9 @@ def main() -> int:
     p_sc.add_argument("scan_action", choices=["cores"])
 
     p_reg = sub.add_parser("reg", help="32-bit tile register read/write (binary protocol)")
+    # --host/--port must appear on `reg` before the sub-action, e.g.
+    #   aiedbg reg --host IP read COL ROW ADDR
+    # (not after `read …` — nested argparse does not attach parent flags there.)
     _add_host_port(p_reg)
     reg_sub = p_reg.add_subparsers(dest="reg_action", required=True)
     pr = reg_sub.add_parser("read", help="tile-relative address (see binary_protocol.h)")

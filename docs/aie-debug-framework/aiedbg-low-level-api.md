@@ -5,7 +5,7 @@
 
 **Normative implementation (read the code):** `example/resnet_debug_adapter/src/binary_protocol.h`, `example/resnet_debug_adapter/src/debug_server.c`, `example/aie_lwip_debug_server/src/aie_debug_handler.c`, `example/aie_lwip_debug_server/src/xaie_integration.c`.
 
-**Host Python (pick one — same framing, same opcodes):** `clients/resnet_binary_client.py` (lab script) or `aie_debugger/baremetal.py` / `python3 -m aie_debugger` (CLI + `--json` + import API; see [aiedbg-cli-spec.md](aiedbg-cli-spec.md)).
+**Host Python (pick one — same framing, same opcodes):** `clients/resnet_binary_client.py` (lab script) or `aiedbg/baremetal.py` / `python3 -m aiedbg` (CLI + `--json` + import API; see [aiedbg-cli-spec.md](aiedbg-cli-spec.md)).
 
 ---
 

@@ -27,7 +27,7 @@ Flow:
 Usage:
   # Dual-core (default core): debug server on A72 #1, customer on #0 untouched:
   python3 aie_debug_attach.py \\
-      --elf path/to/resnet_debug_server_dual_apu.elf \\
+      --elf release/resnet_debug_server_dual_apu.elf \\
       --farm-host muscaria17 --board vek280-3
 
   # Single-core: replace customer on A72 #0:
@@ -41,7 +41,7 @@ Usage:
   # After attach, from farm host:
   ssh user@muscaria17 "python3 ~/resnet_binary_client.py 10.10.70.10 --read 0x20000332004"
 
-Build the ELF: cd example/resnet_debug_adapter && ./build.sh 2
+Build the ELF in the aiebaremetal tree: ``cd example/resnet_debug_adapter && ./build.sh 2 --dual-apu`` (see aiedbg ``buildfromsrc.md`` §1).
 
 Prerequisites:
   - pexpect: pip install pexpect
@@ -962,16 +962,10 @@ def probe_with_retries(farm_host, username, board_ip, max_attempts=6):
 
 
 def print_success(ssh_target, board_ip, detail):
-    """Print the success banner with Claude commands."""
+    """Print probe result; ends at Debug channel ready (no follow-on command hints)."""
     print(f"  [PASS] {detail}")
     print(f"\n{'=' * 60}")
     print("Debug channel ready.")
-    print(f"\nClaude commands:")
-    print(f'  ssh {ssh_target} "python3 ~/resnet_binary_client.py {board_ip} --info"')
-    print(f'  ssh {ssh_target} "python3 ~/resnet_binary_client.py {board_ip} --read MMIO_ADDR"')
-    print(f'  ssh {ssh_target} "python3 ~/resnet_binary_client.py {board_ip} --write MMIO_ADDR VALUE"')
-    print(f"\nMMIO address = 0x20000000000 + (col << 25) + (row << 20) + offset")
-    print(f"  Example: tile (0, 3) offset 0x32004 -> 0x20000332004  (not 0x200006… — that is shim row 0)")
     print(f"{'=' * 60}")
 
 
@@ -1110,12 +1104,12 @@ to replace the customer on A72 #0.
 
 Examples:
   # Full flow: boot board, deploy customer app, attach debug server
-  %(prog)s --boot-bin ~/testkernel.BIN --customer-elf ~/main.elf \\
-      --elf example/resnet_debug_adapter/resnet_debug_server_dual_apu.elf \\
+  %(prog)s --boot-bin release/example_boot.bin --customer-elf release/example_customer.elf \\
+      --elf release/resnet_debug_server_dual_apu.elf \\
       --farm-host muscaria18 --board vek280-4
 
   # Attach debug server only (board already booted with customer app)
-  %(prog)s --elf example/resnet_debug_adapter/resnet_debug_server_dual_apu.elf \\
+  %(prog)s --elf release/resnet_debug_server_dual_apu.elf \\
       --farm-host muscaria18 --board vek280-4
 
   # Check if debug server is already running
@@ -1176,7 +1170,8 @@ Examples:
     # Monitoring and validation
     monitor_group = parser.add_argument_group('Monitoring and Validation')
     monitor_group.add_argument('--check-only', action='store_true',
-                              help='Check connectivity/availability without deployment')
+                              help='SSH to farm and probe TCP :5555; on success prints '
+                                   '"Debug channel ready." and exits (no deploy)')
     monitor_group.add_argument('--com0-live', action='store_true',
                               help='Show live console output during deployment')
     monitor_group.add_argument('--require-a72-1', action='store_true',

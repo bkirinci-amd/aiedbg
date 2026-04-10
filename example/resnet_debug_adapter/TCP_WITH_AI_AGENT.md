@@ -18,7 +18,7 @@
 
 | Name | Meaning |
 |------|---------|
-| `REPO` | Root of your **aiebaremetal** clone |
+| `REPO` | Root of your **aiedbg** clone (contains **`clients/`**, **`release/`**) |
 | `USER` | SSH user on the farm host |
 | `FARM_HOST` | Farm / systest server (e.g. `muscaria17` -- use **`cluster-ping`** for your board) |
 | `BOARD` | Systest board name (e.g. `vek280-3`) |
@@ -45,7 +45,7 @@ python3 REPO/clients/aie_debug_attach.py \
   --farm-host FARM_HOST \
   --board BOARD \
   --board-ip BOARD_IP \
-  --elf REPO/example/resnet_debug_adapter/resnet_debug_server_dual_apu.elf
+  --elf REPO/release/resnet_debug_server_dual_apu.elf
 
 # Single-core: replace customer on A72 #0 — must pass --apu-core 0:
 python3 REPO/clients/aie_debug_attach.py \
