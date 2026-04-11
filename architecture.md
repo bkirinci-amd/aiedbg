@@ -83,9 +83,33 @@ The **target** architecture adds:
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
-**Deploy:** **`scripts/lab_deploy_cli.py`** or **`aiedbg-deploy`** (`aiedbg/deploy.py`) → resolve ELF from **`release/resnet_debug_server_dual_apu.elf`** or **`example/resnet_debug_adapter/resnet_debug_server_dual_apu.elf`** → **`clients/aie_debug_attach.py`** (systest, XSDB, **:5555** check, copy **`resnet_binary_client.py`** to **`~/`**). [`README.md`](README.md), [`README_Long.md`](README_Long.md).
+### Lab deploy stack
 
-**`pip` wheel:** [`pyproject.toml`](pyproject.toml) **`force-include`** ships **`aiedbg/`** + **`scripts/lab_deploy_cli.py`** + **`clients/*.py`** so **`aiedbg-deploy`** works after install. Prebuilt **`release/*.elf`** is **not** in the wheel unless explicitly **`force-include`**d.
+| Piece | Role |
+|------|------|
+| **`aiedbg-deploy`** | Console entry point ([`aiedbg/deploy.py`](aiedbg/deploy.py)); loads **`scripts/lab_deploy_cli.py`** and forwards **`sys.argv`**. Same flags as **`lab_deploy_cli`**. |
+| **`scripts/lab_deploy_cli.py`** | Resolves the debug-server **`--elf`** (walks cwd upward for a clone with **`release/`** / **`example/resnet_debug_adapter/`**, else error or explicit **`--elf`**). Forwards **`--boot-bin`** / **`--customer-elf`**, **`--check-only`**, **`--then-cli`**, etc. |
+| **`clients/aie_debug_attach.py`** | Farm automation: **systest** (power, board selection), **XSDB** (**`device program`**, **`dow`** to A72 cores). Full lab: power cycle, **BOOT.BIN**, customer on **A72 #0**, server ELF on **A72 #1**; attach-only: server ELF only. Verifies **:5555**, copies **`resnet_binary_client.py`** to **`~/`** on the farm. |
+
+**User-facing commands** and copy-paste examples: [`README.md`](README.md) **Deploy**.
+
+**`pip` wheel:** [`pyproject.toml`](pyproject.toml) **`force-include`** ships **`aiedbg/`** + **`scripts/lab_deploy_cli.py`** + **`clients/*.py`** so **`aiedbg-deploy`** works after install. Prebuilt **`release/*.elf`** is **not** in the wheel unless explicitly **`force-include`**d — use a clone + **`cd`** at deploy, or **`--elf`**.
+
+### TCP wire protocol ↔ host commands
+
+Normative framing: [`example/resnet_debug_adapter/src/binary_protocol.h`](example/resnet_debug_adapter/src/binary_protocol.h). Port **5555**.
+
+| Opcode | Meaning | `resnet_binary_client.py` | `python3 -m aiedbg` |
+|--------|---------|---------------------------|---------------------|
+| **0x01** | `GET_DEVICE_INFO` | `--info` | *(no `info` subcommand)* — **`tile list`** / **`scan cores`** call it first |
+| **0x01** (host-side table) | Tile kinds from row rules | `--tile-list` | **`tile list`** |
+| **0x02** | Register R/W | `--read-reg` · `--read` (MMIO) | **`reg read`** · **`read-mmio`** |
+| **0x03** | Register write | `--write-reg` / `--write` require **`--confirm-write`** | **`reg write`** / **`write-mmio`** — no confirm guard |
+| **0x04** | Tile memory read | `--read-mem` | **`mem read`** (server caps **256** words per request) |
+
+**Core scan:** **`--scan-cores`** / **`scan cores`** issue **0x02** at tile offset **0x32004** on each AIE tile (see [`aiedbg/core_status.py`](aiedbg/core_status.py)).
+
+**Example: agent + testkernel** — Break: comment **`gr.run(1);`** in **`aiebaremetal/example/testkernel/src/graph.cpp`**. Build: **`cd example/testkernel && source ./build.sh 2 -bootgen`** → **`build/Vek280BOOT.BIN`**, **`build/vek280.elf`**. **Deploy** with **`aiedbg-deploy --boot-bin … --customer-elf …`** pointing at those paths + server ELF from **`release/`**. Power down when done: **`/proj/systest/bin/systest BOARD`** → **`power 0`**.
 
 ---
 
@@ -343,25 +367,7 @@ aiedbg/
 
 ## Verified workflows (commands)
 
-```bash
-# Build server ELF in aiebaremetal (or commit release/resnet_debug_server_dual_apu.elf — see README.md)
-cd /path/to/aiebaremetal/example/resnet_debug_adapter && ./build.sh 2 --dual-apu
-
-# Deploy (shortcut: picks release/ then example/)
-aiedbg-deploy --farm-host muscaria18 --board vek280-4
-# or: python3 scripts/lab_deploy_cli.py --farm-host muscaria18 --board vek280-4
-# or direct attach:
-python3 clients/aie_debug_attach.py \
-    --elf release/resnet_debug_server_dual_apu.elf \
-    --farm-host muscaria18 --board vek280-4
-
-# From farm (or ssh)
-python3 ~/resnet_binary_client.py 10.10.70.10 --info
-python3 -m aiedbg tile list --host 10.10.70.10
-python3 -m aiedbg scan cores --host 10.10.70.10
-python3 -m aiedbg reg --host 10.10.70.10 read 0 3 0x32004
-python3 -m aiedbg -t baremetal://10.10.70.10 mem read 0 3 0x0 16
-```
+Copy-paste flows: [`README.md`](README.md) **Deploy** and **Run**. Server ELF build: [`buildfromsrc.md`](buildfromsrc.md) §1.
 
 ---
 

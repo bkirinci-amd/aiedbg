@@ -7,6 +7,8 @@
 
 **Host Python (pick one — same framing, same opcodes):** `clients/resnet_binary_client.py` (lab script) or `aiedbg/baremetal.py` / `python3 -m aiedbg` (CLI + `--json` + import API; see [aiedbg-cli-spec.md](aiedbg-cli-spec.md)).
 
+**Quick index:** [README.md](../../README.md) (install / run) · [architecture.md](../../architecture.md) (opcode ↔ command table) · [README.md in this folder](README.md).
+
 ---
 
 ## 1. Transport

@@ -83,4 +83,4 @@ The following are **not** CLI commands here (see **`extended-features`** for exp
 
 ## Documentation
 
-See root [README.md](../../README.md) **§ Run a command** for SSH + `python3 -m aiedbg` and **`resnet_binary_client.py`**. **§ Deploy** documents **`aiedbg-deploy`**, **`lab_deploy_cli`**, **`--then-cli`**, **`--board-ip`**, **`--aiedbg-args`**.
+Procedural quickstart: [README.md](../../README.md) (**Install**, **Deploy**, **Run**). Wire opcode ↔ CLI table: [architecture.md](../../architecture.md). Index: [docs/aie-debug-framework/README.md](README.md).

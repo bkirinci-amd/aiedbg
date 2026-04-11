@@ -1,6 +1,10 @@
 # aiedbg
 
-**aiedbg** is host-side Python tooling for **AMD AIE** on Versal: a baremetal **TCP :5555** debug server on the board (typical lab layout: customer app on **A72 #0**, server on **A72 #1**) and a **`aiedbg` CLI** you run from a **farm host** or over **SSH** to inspect tiles, core status, and registers.
+**aiedbg** is host-side Python tooling for **AMD AIE** on Versal: A GDB-like debug tool for AMD AIE (AI Engine) hardware:  a baremetal **TCP :5555** debug server on the board (typical lab layout: customer app on **A72 #0**, server on **A72 #1**) and a **`aiedbg` CLI** you run from a **farm host** or over **SSH** to inspect tiles, core status, and registers.
+ Debug lock stalls, DMA hangs, stream switch misconfigurations, and core faults with a host command interface.
+
+Pure software, for humans and AI agents alike. Deterministic register I/O and hardware state decoding.
+
 ---
 
 ## Install
@@ -12,7 +16,7 @@ git clone http://gitenterprise.xilinx.com/SSW-SIP/aiedbg.git
 cd aiedbg
 ```
 
-**2.** Install the **`aiedbg`** package from that tree. Extra **`[attach]`** adds **pexpect**, required for **`clients/aie_debug_attach.py`** and deploy.
+**2.** Install the **`aiedbg`** package. Extra **`[attach]`** adds **pexpect** for **`clients/aie_debug_attach.py`**.
 
 ```bash
 python3 -m pip install --user ".[attach]"
@@ -24,65 +28,117 @@ python3 -m pip install --user ".[attach]"
 aiedbg --help
 aiedbg-deploy --help
 ```
-
-After **`git pull`**, run **`pip install --user --upgrade ".[attach]"`** again so the installed **`scripts/lab_deploy_cli.py`** matches the tree (entry points read from **site-packages**, not your working copy).
-
 ---
 
-## Prebuilt ELF (`release/`): The debug server you load on the board is **`release/resnet_debug_server_dual_apu.elf`**
-To build or refresh, reference: **[buildfromsrc.md](buildfromsrc.md)**.
+## Prebuilt debug server
+
+**`release/resnet_debug_server_dual_apu.elf`** is the committed board-side server binary. 
+
+**Attach-only** assumes the board is already booted with **BOOT.BIN** + customer **ELF** on **A72 #0**. To **build** the server ELF, **deploydemo** **BOOT.BIN** / customer **ELF**, or refresh **`release/`**, see **[buildfromsrc.md](buildfromsrc.md)** §§**1–2**.
 
 ---
 
 ## Deploy
 
-Give the **farm host** and **systest board name**. The flow loads the debug-server ELF (XSDB / systest), checks **:5555**, and copies **`resnet_binary_client.py`** to **`~/`** on the farm for ad hoc TCP checks.
+Replace **`muscaria18`**, **`vek280-4`**, and paths with your farm host, systest board, and real **aiebaremetal** artifacts. Run from your **aiedbg** clone. 
 
-| Piece | Role |
-|------|------|
-| **`aiedbg-deploy`** | Console script after **`pip install`**; executes **`scripts/lab_deploy_cli.py`**. |
-| **`python3 scripts/lab_deploy_cli.py`** | Same behavior from a **clone** (run at **repo root**). |
-| **`clients/aie_debug_attach.py`** | Underlying attach (farm SSH, board, ELF load); can be run directly. |
-
+**Full deploy of deploydemo tutorial + debug server** (BOOT + customer on **A72 #0**, debug server on **A72 #1**, **:5555** check):
 ```bash
-# From somewhere under your clone (so release/ is found — see note below):
+cd /path/to/aiedbg
+aiedbg-deploy --farm-host muscaria18 --board vek280-4 \
+  --boot-bin /path/to/aiebaremetal/tutorial/deploydemo/dependency/testkernel.BIN \
+  --customer-elf /path/to/aiebaremetal/tutorial/deploydemo/main.elf
+```
+
+**Attaching debugger server only** (when board already booted with customer on **A72 #0**).
+```bash
+cd /path/to/aiedbg
 aiedbg-deploy --farm-host muscaria18 --board vek280-4
-# Always uses the clone as repo root:
-python3 scripts/lab_deploy_cli.py --farm-host muscaria18 --board vek280-4
 ```
 
-**Finding the ELF:** **`aiedbg-deploy`** runs the **pip-installed** `lab_deploy_cli.py`. It looks for **`release/resnet_debug_server_dual_apu.elf`** under an **aiedbg** repo root detected from your **current working directory** (walks upward for **`pyproject.toml`** + **`scripts/`** + **`clients/`**). Use **`cd` into the clone** before **`aiedbg-deploy`**, or pass **`--elf /path/to/release/resnet_debug_server_dual_apu.elf`**. If you still see *No debug server ELF found*, refresh the install (**`pip install --user --upgrade ".[attach]"`** from the clone) — an older wheel may lack that discovery logic.
+---
+## Run
+Board IP example **10.10.70.10**; TCP port **5555** (**`--port`**). Put **`--host`** (or **`-t baremetal://HOST:PORT`**) **before** **`reg`** / **`mem`**. Opcode / **`get_device_info`** details: **[architecture.md](architecture.md)**.
 
-After attach, open a CLI on the farm in one step (**`aiedbg`** must be installed there). **`--board-ip`** sets the default **`scan cores --host …`** (override with **`--aiedbg-args`**):
+**Check device info**:
 
 ```bash
-aiedbg-deploy --farm-host muscaria18 --board vek280-4 --then-cli --board-ip 10.10.70.10
+ssh user@muscaria18
+ping -c 2 10.10.70.10
+python3 ~/resnet_binary_client.py 10.10.70.10 --info
+python3 -m aiedbg tile list --host 10.10.70.10
 ```
 
-Full boot (**BOOT.BIN** + customer ELF + server ELF) uses **`clients/aie_debug_attach.py`** with **`--boot-bin`** / **`--customer-elf`**; see **[buildfromsrc.md](buildfromsrc.md)** and **[README_Long.md](README_Long.md)**.
+**Core status** (all AIE tiles):
+
+```bash
+python3 -m aiedbg scan cores --host 10.10.70.10
+```
+
+**Tile register** (read / write — write only when you intend to change hardware):
+
+```bash
+python3 -m aiedbg reg --host 10.10.70.10 read 0 3 0x32004
+python3 -m aiedbg reg --host 10.10.70.10 write COL ROW 0xADDR 0xVALUE
+```
+
+**MMIO** (full address):
+
+```bash
+python3 -m aiedbg reg --host 10.10.70.10 read-mmio 0x20000332004
+python3 -m aiedbg reg --host 10.10.70.10 write-mmio 0xFULLADDR 0xVALUE
+```
+
+**Tile memory** (32-bit words):
+
+```bash
+python3 -m aiedbg mem --host 10.10.70.10 read 0 3 0x0 16
+```
+
+**Target shorthand** and **JSON**:
+
+```bash
+python3 -m aiedbg -t baremetal://10.10.70.10 scan cores
+python3 -m aiedbg --json tile list --host 10.10.70.10
+python3 -m aiedbg --json reg --host 10.10.70.10 read 0 3 0x32004
+```
+
+**`resnet_binary_client.py`** (copied to **`~/`** at deploy) can also drive **`--tile-list`**, **`--scan-cores`**, **`--read-reg`**, **`--read-mem`**, MMIO **`--read`** / **`--write`** (see **`python3 ~/resnet_binary_client.py --help`**). Prefer **`aiedbg`** when the package is installed.
 
 ---
 
-## Run a command
+## Debugging with AI agents
 
-```bash
-ssh muscaria18 'python3 -m aiedbg scan cores --host 10.10.70.10'
-```
-
-Put **`--host`** before **`read`** / **`write`** on **`reg`** / **`mem`**. JSON output: **`python3 -m aiedbg --json …`**. If the package is not on the farm, use the script placed by attach: **`python3 ~/resnet_binary_client.py BOARD_IP --info`**.
-
----
-
-## Claude Code (remote debug)
-
-**Remote debug with Claude Code:** point the agent at **`example/resnet_debug_adapter/TCP_WITH_AI_AGENT.md`**, then give farm host, board name, and board IP so it can use SSH and the TCP client. Example instruction:
-
+**PROMPT** — open a new Claude Code chat and paste:
 ```text
-Read example/resnet_debug_adapter/TCP_WITH_AI_AGENT.md. The AIE app on vek280-4 is stuck. The debug server is at 10.10.70.10. Farm host muscaria18. Use the TCP tools to read AIE registers and find the root cause.
+Read example/resnet_debug_adapter/TCP_WITH_AI_AGENT.md. The AIE app on vek280-4 is stuck. The debug server is running on the board at 10.10.70.10. Farm host is muscaria18. Use the TCP debug tools to read AIE registers and find the root cause.
+```
+
+### Example flow: stuck testkernel → attach debug server → agent find root cause
+
+**Break the app:** in **aiebaremetal** **`example/testkernel/src/graph.cpp`**, comment out **`gr.run(1);`**. The graph never starts, so later GMIO / **`gr.wait()`** can hang.
+
+**Build testkernel** (from **aiebaremetal**):
+```bash
+cd example/testkernel
+source ./build.sh 2 -bootgen
+```
+
+**Deploy** customer image + debug server: follow **Deploy** above and **[buildfromsrc.md](buildfromsrc.md)** (debug-server ELF in **`release/`** or build per §1).
+
+**Prompt** Claude Code to find root cause (use the **PROMPT** block above, adjusting host / board / IP).
+
+**Reminder:** power off when finished; automation may leave the board session open:
+
+```bash
+/proj/systest/bin/systest vek280-4
+# wait for: [vek280-4] Systest#
+power 0
 ```
 
 ---
-
-**[README_Long.md](README_Long.md)** · **[architecture.md](architecture.md)** · **[docs/aie-debug-framework/](docs/aie-debug-framework/)**
+**[buildfromsrc.md](buildfromsrc.md)**
+**[architecture.md](architecture.md)**
+**[docs/aie-debug-framework/](docs/aie-debug-framework/)**
 
 Copyright © 2026 Advanced Micro Devices, Inc.

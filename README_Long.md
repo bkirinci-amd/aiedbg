@@ -90,8 +90,6 @@ source ./buildlocalbspelf.sh
 
 ### 2d. Deploy — full lab automation
 
-Using **prebuilts committed under `release/`**:
-
 ```bash
 python3 clients/aie_debug_attach.py --boot-bin release/example_boot.bin --customer-elf release/example_customer.elf --elf release/resnet_debug_server_dual_apu.elf --farm-host muscaria18 --board vek280-4
 ```
