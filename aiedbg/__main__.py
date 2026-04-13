@@ -29,6 +29,11 @@ from aiedbg.tile_map import enumerate_tiles
 _KIND_LABEL = {"shim": "Shim", "memtile": "MemTile", "aie": "AIE", "unknown": "Unknown"}
 
 
+def _json_print(obj: object) -> None:
+    """Pretty-print JSON for --json (consistent with tile list / scan cores)."""
+    print(json.dumps(obj, indent=2))
+
+
 def _int0(s: str) -> int:
     return int(s, 0)
 
@@ -61,7 +66,7 @@ def _cmd_tile_list(info: DeviceInfo, tiles: list[dict], *, as_json: bool) -> Non
             },
             "tiles": [{"col": t["col"], "row": t["row"], "kind": t["kind"]} for t in tiles],
         }
-        print(json.dumps(obj, indent=2))
+        _json_print(obj)
     else:
         print(
             f"device: rows={info.num_rows} cols={info.num_cols} backend={info.backend_id}"
@@ -95,12 +100,7 @@ def _cmd_scan_cores(
             entry["flags"] = flags_from_core_status(reg)
         cores.append(entry)
     if as_json:
-        print(
-            json.dumps(
-                {"command": "scan cores", "cores": cores},
-                indent=2,
-            )
-        )
+        _json_print({"command": "scan cores", "cores": cores})
     else:
         print(f"aie_cores={len(cores)} (core status @ tile offset 0x{CORE_STATUS_OFFSET:X})")
         for c in cores:
@@ -190,17 +190,16 @@ def main() -> int:
             if args.reg_action == "read":
                 v = read_reg(host, port, args.col, args.row, args.addr)
                 if args.json:
-                    print(
-                        json.dumps(
-                            {
-                                "cmd": "reg_read",
-                                "col": args.col,
-                                "row": args.row,
-                                "addr": args.addr,
-                                "value": v,
-                            },
-                            separators=(",", ":"),
-                        )
+                    _json_print(
+                        {
+                            "command": "reg read",
+                            "col": args.col,
+                            "row": args.row,
+                            "addr": args.addr,
+                            "addr_hex": f"0x{args.addr:X}",
+                            "value": v,
+                            "value_hex": f"0x{v:08X}",
+                        }
                     )
                 else:
                     print(f"0x{v:08x}")
@@ -208,15 +207,14 @@ def main() -> int:
             if args.reg_action == "read-mmio":
                 v = read_reg_mmio(host, port, args.mmio_addr)
                 if args.json:
-                    print(
-                        json.dumps(
-                            {
-                                "cmd": "reg_read_mmio",
-                                "mmio": args.mmio_addr,
-                                "value": v,
-                            },
-                            separators=(",", ":"),
-                        )
+                    _json_print(
+                        {
+                            "command": "reg read-mmio",
+                            "mmio": args.mmio_addr,
+                            "mmio_hex": f"0x{args.mmio_addr:X}",
+                            "value": v,
+                            "value_hex": f"0x{v:08X}",
+                        }
                     )
                 else:
                     print(f"0x{v:08x}")
@@ -224,18 +222,18 @@ def main() -> int:
             if args.reg_action == "write":
                 v = write_reg(host, port, args.col, args.row, args.addr, args.value)
                 if args.json:
-                    print(
-                        json.dumps(
-                            {
-                                "cmd": "reg_write",
-                                "col": args.col,
-                                "row": args.row,
-                                "addr": args.addr,
-                                "written": args.value,
-                                "readback": v,
-                            },
-                            separators=(",", ":"),
-                        )
+                    _json_print(
+                        {
+                            "command": "reg write",
+                            "col": args.col,
+                            "row": args.row,
+                            "addr": args.addr,
+                            "addr_hex": f"0x{args.addr:X}",
+                            "written": args.value,
+                            "written_hex": f"0x{args.value:08X}",
+                            "readback": v,
+                            "readback_hex": f"0x{v:08X}",
+                        }
                     )
                 else:
                     print(f"readback=0x{v:08x}")
@@ -243,16 +241,16 @@ def main() -> int:
             if args.reg_action == "write-mmio":
                 v = write_reg_mmio(host, port, args.mmio_addr, args.value)
                 if args.json:
-                    print(
-                        json.dumps(
-                            {
-                                "cmd": "reg_write_mmio",
-                                "mmio": args.mmio_addr,
-                                "written": args.value,
-                                "readback": v,
-                            },
-                            separators=(",", ":"),
-                        )
+                    _json_print(
+                        {
+                            "command": "reg write-mmio",
+                            "mmio": args.mmio_addr,
+                            "mmio_hex": f"0x{args.mmio_addr:X}",
+                            "written": args.value,
+                            "written_hex": f"0x{args.value:08X}",
+                            "readback": v,
+                            "readback_hex": f"0x{v:08X}",
+                        }
                     )
                 else:
                     print(f"readback=0x{v:08x}")
@@ -260,18 +258,17 @@ def main() -> int:
         if args.command == "mem" and args.mem_action == "read":
             words = read_mem(host, port, args.col, args.row, args.addr, args.nwords)
             if args.json:
-                print(
-                    json.dumps(
-                        {
-                            "cmd": "mem_read",
-                            "col": args.col,
-                            "row": args.row,
-                            "addr": args.addr,
-                            "nwords": len(words),
-                            "words": words,
-                        },
-                        separators=(",", ":"),
-                    )
+                _json_print(
+                    {
+                        "command": "mem read",
+                        "col": args.col,
+                        "row": args.row,
+                        "addr": args.addr,
+                        "addr_hex": f"0x{args.addr:X}",
+                        "nwords": len(words),
+                        "words": words,
+                        "words_hex": [f"0x{w:08X}" for w in words],
+                    }
                 )
             else:
                 for i, w in enumerate(words):

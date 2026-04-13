@@ -1,23 +1,24 @@
 #!/usr/bin/env python3
-"""Deploy via clients/aie_debug_attach.py (farm + board).
+from __future__ import annotations
 
-**Attach-only:** loads the debug-server ELF (default path under the repo / cwd — see README).
+"""Farm deploy wrapper: subprocess to clients/aie_debug_attach.py (that script SSHs/systest/XSDB).
 
-**Full lab:** pass **--boot-bin** and **--customer-elf** to power-cycle, program BOOT.BIN, load the
-customer ELF on A72 #0, then load the debug-server ELF on A72 #1 (same as aie_debug_attach).
-
-**After pip install:** use the **aiedbg-deploy** console script; **cd** into a git clone so
-**release/resnet_debug_server_dual_apu.elf** is found, or pass **--elf**. BOOT/customer paths
-are usually absolute if aiebaremetal is a separate tree.
-
-Examples:
-  aiedbg-deploy --farm-host muscaria18 --board vek280-4
-  aiedbg-deploy --farm-host muscaria18 --board vek280-4 --then-cli --board-ip 10.10.70.10
-  aiedbg-deploy --farm-host muscaria18 --board vek280-4 \\
-      --boot-bin /path/to/testkernel.BIN --customer-elf /path/to/main.elf
+README.md Deploy · architecture.md (lab deploy stack).
 """
 
-from __future__ import annotations
+# Shown at top of --help only; plain text (argparse does not render markdown).
+_ARGPARSE_DESCRIPTION = """\
+Invokes clients/aie_debug_attach.py on this machine; that script opens SSH to the farm and
+drives systest/XSDB (load ELF, optional BOOT + customer ELF).
+
+Attach-only: debug-server ELF on A72 #1 (customer already on A72 #0). Full lab: add
+--boot-bin and --customer-elf. Prefer cwd inside an aiedbg clone so release/*.elf is found, or --elf.
+
+Examples:
+  aiedbg-deploy --farm-host HOST --board BOARD
+  aiedbg-deploy --farm-host HOST --board BOARD --boot-bin PATH.BIN --customer-elf PATH.elf
+  aiedbg-deploy --farm-host HOST --board BOARD --then-cli --board-ip IP
+"""
 
 import argparse
 import os
@@ -87,7 +88,10 @@ def main() -> int:
         print("lab_deploy_cli: expected clients/aie_debug_attach.py next to scripts/", file=sys.stderr)
         return 2
 
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(
+        description=_ARGPARSE_DESCRIPTION,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     p.add_argument("--farm-host", required=True, help="Farm host (e.g. muscaria18)")
     p.add_argument(
         "--board",
@@ -98,7 +102,7 @@ def main() -> int:
     p.add_argument(
         "--board-ip",
         default=os.environ.get("AIEDBG_BOARD_IP", "10.10.70.10"),
-        help="Board IP for optional --then-cli (default: 10.10.70.10 or AIEDBG_BOARD_IP)",
+        help="Board L2 IP for TCP checks and --then-cli (default: 10.10.70.10 or AIEDBG_BOARD_IP)",
     )
     p.add_argument(
         "--then-cli",
@@ -200,7 +204,7 @@ def main() -> int:
 
     if not args.then_cli:
         print(
-            "\n[lab_deploy_cli] Attach finished. Run the next commands **on the farm** "
+            "\n[lab_deploy_cli] Attach finished. Run the next commands on the farm "
             f"(ssh to {args.farm_host}), not necessarily on this machine — the board IP may "
             "only be reachable from the farm:\n"
             f"  python3 ~/resnet_binary_client.py {args.board_ip} --info\n"

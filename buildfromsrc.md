@@ -1,6 +1,6 @@
 # Building aiedbg components from source
 
-Use this when you **compile** the debug-server **ELF** or the **deploydemo** customer image. **Install** **`aiedbg[attach]`** first — **[README.md](README.md)**. Farm deploy (**attach-only** or **BOOT.BIN + customer + server**) is documented only there — **[README.md — Deploy](README.md#deploy)** (**`aiedbg-deploy`**). Prebuilt server **ELF**: **`release/resnet_debug_server_dual_apu.elf`**.
+Use this when you **compile** the debug-server **ELF** or the **deploydemo** customer image.
 
 ---
 
@@ -36,7 +36,6 @@ source ./buildlocalbspelf.sh
 Next: in your **aiedbg** clone follow **[README.md — Deploy](README.md#deploy)** to deploy bin and elf as an application along with the debug server in one step.
 ---
 
-## See also
-
+## Related Docs
 - **[README.md](README.md)** — install, **Deploy**, run  
-- **[architecture.md](architecture.md)** — design and wire protocol  
+- **[architecture.md](architecture.md)** — design, wire protocol, **end-to-end workflow**  

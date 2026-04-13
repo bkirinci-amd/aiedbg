@@ -18,10 +18,16 @@ Help shows the program name **`aiedbg`**. After `pip install`, the **`aiedbg`** 
 | Option | Meaning |
 |--------|---------|
 | `--help` | Help |
-| `--json` | Machine-readable JSON on stdout (supported on all commands below) |
-| `-t`, `--target` | `baremetal://HOST[:PORT]` (default port 5555) — applies to the whole command |
+| `--json` | Pretty-printed JSON on stdout (supported on all commands below; see **JSON on stdout**) |
+| `-t`, `--target` | `baremetal://HOST[:PORT]` (default port 5555) — **connection** for the whole command |
+
+**`-t` vs `--json`:** **`--target`** selects **where** to connect; **`--json`** selects **how** output is formatted. They are independent (you can use both).
 
 You must set **`--target`**, or environment **`AIEDBG_TARGET`**, or **`--host`** on the command (see below — placement differs by subcommand).
+
+## JSON on stdout
+
+When **`--json`** is set, **`aiedbg`** prints **one JSON object** per invocation to stdout, **`indent=2`**, with a **`command`** field identifying the subcommand (e.g. **`"tile list"`**, **`"scan cores"`**, **`"reg read"`**, **`"reg read-mmio"`**, **`"mem read"`**). Register and MMIO results include both integers and parallel **`…_hex`** strings (e.g. **`value_hex`**, **`mmio_hex`**, **`words_hex`** for **`mem read`**). **`mem read`** also includes **`words`** as a list of integers. This is **host-side only**; the TCP wire format stays binary per **`binary_protocol.h`**.
 
 ## Connection: `--host` / `--port` placement
 
@@ -83,4 +89,4 @@ The following are **not** CLI commands here (see **`extended-features`** for exp
 
 ## Documentation
 
-Procedural quickstart: [README.md](../../README.md) (**Install**, **Deploy**, **Run**). Wire opcode ↔ CLI table: [architecture.md](../../architecture.md). Index: [docs/aie-debug-framework/README.md](README.md).
+Procedural quickstart: [README.md](../../README.md) (**Install**, **Deploy**, **Run**). Wire opcode ↔ CLI table: [architecture.md](../../architecture.md). **AI agents** (farm SSH, **`--json`**): [example/resnet_debug_adapter/TCP_WITH_AI_AGENT.md](../../example/resnet_debug_adapter/TCP_WITH_AI_AGENT.md). Index: [docs/aie-debug-framework/README.md](README.md).

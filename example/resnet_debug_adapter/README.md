@@ -11,9 +11,9 @@ Remote AIE register and memory access over TCP for debugging baremetal AIE appli
   └─────────────────┘                    └──────────────────────┘                     └──────────────────┘
                                                 │                                              │
                                          Run Python here:                                 Ethernet (GEM)
-                                         • resnet_binary_client.py                         lwIP
+                                         • python3 -m aiedbg (or resnet_binary_client.py)   lwIP + main.c
                                                                                           debug_server.c
-                                                                                           → XAie → AIE tiles
+                                                                                           → aie_debug_handler / XAie → AIE tiles
 ```
 **Recommended:** **`resnet_debug_server_dual_apu.elf`** on **A72 #1**, customer on **A72 #0** (shared AIE, live reads).
 
@@ -188,10 +188,10 @@ python3 ~/resnet_binary_client.py 10.10.70.10 --write-reg 0 3 0x32000 0x01 --con
 
 ## Debugging with an AI agent
 
-**Setup:** **`resnet_binary_client.py`** on **`~/`** on the farm host.
+**Setup:** Prefer **`python3 -m aiedbg`** from an **aiedbg** clone on the farm (after **`pip install --user ".[attach]"`**) so you can use **`--json`**. **`resnet_binary_client.py`** on **`~/`** remains a fallback when attach copied only that script.
 
 **How to use:**
 Open a new Claude Code chat (or AI agent) and tell it:
-> Read `example/resnet_debug_adapter/TCP_WITH_AI_AGENT.md`. The AIE app on vek280-3 is stuck. The debug server is running on the board at 10.10.70.10. Farm host is muscaria17. Use the TCP debug tools to read AIE registers and find the root cause.
+> Read **`example/resnet_debug_adapter/TCP_WITH_AI_AGENT.md`**. The AIE app on vek280-3 is stuck. The debug server is running on the board at 10.10.70.10. Farm host is muscaria17. Use **`aiedbg`** (TCP :5555) to read AIE registers and find the root cause.
 
-The agent will SSH to the farm host, run `resnet_binary_client.py` to read core status / locks / DMA / memory, and trace register findings back to the specific source code line causing the issue.
+The agent should follow that doc (and **[`architecture.md`](../../architecture.md)** / **[`docs/aie-debug-framework/`](../../docs/aie-debug-framework/README.md)** as needed), run **`aiedbg --json`** or **`resnet_binary_client.py`**, and trace register findings to the specific source line causing the issue.

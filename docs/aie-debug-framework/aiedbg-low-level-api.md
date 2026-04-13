@@ -141,7 +141,7 @@ All multi-byte fields `uint32_t` unless noted.
 
 ## 8. Host MMIO convenience
 
-`resnet_binary_client.py` decomposes full MMIO addresses using `AIE_BASE = 0x20000000000`, `COL_SHIFT = 25`, `ROW_SHIFT = 20`. Wire format remains `(col, row, addr)` triples. The `--read <MMIO_ADDR>` flag extracts `col`, `row`, `offset` from the full address before sending `CMD_READ_REG`.
+Full 64-bit-style MMIO addresses are decomposed to `(col, row, tile_offset)` using **`AIE_MMIO_BASE = 0x20000000000`**, **`COL_SHIFT = 25`**, **`ROW_SHIFT = 20`**, low **`0xFFFFF`** — same math in **`clients/resnet_binary_client.py`** (`decompose_mmio_addr`) and **`aiedbg/baremetal.py`**. Wire format remains **`(col, row, addr)`** triples. **`resnet_binary_client.py --read`** and **`python3 -m aiedbg reg read-mmio`** both map **`MMIO_ADDR` → READ_REG** this way before sending **`CMD_READ_REG`**.
 
 ---
 
