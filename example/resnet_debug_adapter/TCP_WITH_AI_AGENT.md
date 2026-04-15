@@ -47,20 +47,19 @@
 
 **Primary lab path:** **[`clients/aie_debug_attach.py`](../../clients/aie_debug_attach.py)** — automates **SSH → systest → XSDB**. The board should already run **customer BOOT + app** on **A72 #0** when using dual-APU load.
 
-**One-shot from your clone (see root README):** **`aiedbg-deploy`** (**`--board`**, **`--boot-bin`**, **`--customer-elf`**; farm host optional) — BOOT + customer + server ELF, with **post-deploy ping / TCP** checks.
+**One-shot from your clone (see root README):** **`aiedbg-deploy`** (**`--board`**, **`--boot-bin`**, **`--customer-elf`**) — BOOT + customer + server ELF, with **post-deploy ping / TCP** checks (farm host for SSH resolved from **`--board`** via cluster-ping).
 
 **Dual-core (recommended):** load **`release/resnet_debug_server_dual_apu.elf`** on **A72 #1**; customer on **A72 #0** stays running.
 
 **Single-core (fallback):** load server on **A72 #0**, replacing the customer — only when dual-APU is unavailable.
 
 ```bash
-# Already responding on TCP?
-python3 REPO/clients/aie_debug_attach.py --check-only --farm-host FARM_HOST --board-ip BOARD_IP
+# Already responding on TCP? (farm host resolved from --board)
+python3 REPO/clients/aie_debug_attach.py --check-only --board BOARD --board-ip BOARD_IP
 
 # Dual-core (default --apu-core 1):
 python3 REPO/clients/aie_debug_attach.py \
   --username USER \
-  --farm-host FARM_HOST \
   --board BOARD \
   --board-ip BOARD_IP \
   --elf REPO/release/resnet_debug_server_dual_apu.elf
@@ -68,7 +67,6 @@ python3 REPO/clients/aie_debug_attach.py \
 # Single-core — must pass --apu-core 0:
 python3 REPO/clients/aie_debug_attach.py \
   --username USER \
-  --farm-host FARM_HOST \
   --board BOARD \
   --board-ip BOARD_IP \
   --elf REPO/example/resnet_debug_adapter/resnet_debug_server.elf \

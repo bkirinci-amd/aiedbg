@@ -8,8 +8,8 @@ Purpose:
 
 Usage: Normally via ``aiedbg-deploy`` / ``scripts/lab_deploy_cli.py``. Direct:
   ``python3 clients/aie_debug_attach.py --help``. Needs ``pexpect`` (``pip install ".[attach]"``).
-  Run on a host with ``/proj/systest/bin/systest``. ``--farm-host`` is used for SSH-based ping/TCP
-  verification to the board, not for opening XSDB.
+  Run on a host with ``/proj/systest/bin/systest``. Ping/TCP verification uses the farm host from
+  ``--farm-host`` or, when omitted, resolved from ``--board`` via cluster-ping; not for opening XSDB.
 
 See: README.md (Deploy, Run), buildfromsrc.md (server ELF), docs/aie-debug-framework/aiedbg-cli-spec.md.
 """
@@ -1073,14 +1073,14 @@ Examples:
   # Full flow: boot board, deploy customer app, attach debug server
   %(prog)s --boot-bin release/example_boot.bin --customer-elf release/example_customer.elf \\
       --elf release/resnet_debug_server_dual_apu.elf \\
-      --farm-host muscaria18 --board vek280-4
+      --board vek280-4
 
   # Attach debug server only (board already booted with customer app)
   %(prog)s --elf release/resnet_debug_server_dual_apu.elf \\
-      --farm-host muscaria18 --board vek280-4
+      --board vek280-4
 
-  # Check if debug server is already running
-  %(prog)s --check-only --farm-host muscaria18
+  # Check if debug server is already running (farm host resolved from --board)
+  %(prog)s --check-only --board vek280-4 --board-ip 10.10.70.10
         """,
         formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -1098,7 +1098,7 @@ Examples:
         dest='farm_host',
         metavar='HOST',
         default=os.environ.get("FARM_HOST", os.environ.get("PALIP", "")),
-        help='Farm host (board server) SSH hostname; env FARM_HOST or PALIP; legacy: --palip',
+        help='Farm host for SSH ping/TCP checks (default: env FARM_HOST/PALIP or resolved from --board via cluster-ping)',
     )
     board_group.add_argument('--username', default=os.environ.get("USER", ""),
                             help='SSH username (default: $USER)')
@@ -1467,7 +1467,7 @@ def main():
                 if result:
                     boardname, farm_host = result
         if not farm_host:
-            print("Error: need --farm-host (or --board for discovery) to probe the server.")
+            print("Error: need --board (cluster-ping farm resolution) or --farm-host to probe the server.")
             sys.exit(1)
         ssh_target = f"{username}@{farm_host}" if username else farm_host
         ensure_ssh_key_auth(ssh_target)
@@ -1480,7 +1480,7 @@ def main():
             print(f"  Detail: {detail}")
             print(f"  Attach with: python3 {os.path.basename(__file__)} "
                   f"--elf path/to/resnet_debug_server.elf "
-                  f"--board BOARDNAME --farm-host FARM")
+                  f"--board BOARDNAME")
         sys.exit(0 if ok else 1)
 
     # ── Discovery ────────────────────────────────────────────────────

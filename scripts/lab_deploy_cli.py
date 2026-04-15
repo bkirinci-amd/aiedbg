@@ -4,9 +4,9 @@
 Purpose: Wrap XSDB/systest automation so users run ``aiedbg-deploy`` (pip) or this
 script directly. Resolves default debug-server ``--elf`` from ``release/`` or the clone.
 
-Usage: Requires ``/proj/systest/bin/systest`` on *this* host (usually ssh to farm). Pass
-``--farm-host`` so TCP/ping verification runs over SSH to that host when the board L2 is not
-reachable locally. ``aie_debug_attach.py`` drives systest here; SSH is for checks/hints, not XSDB.
+Usage: Requires ``/proj/systest/bin/systest`` on *this* host (usually ssh to farm). Ping/TCP
+verification after deploy uses the farm host resolved from ``--board`` via cluster-ping (same as
+``aie_debug_attach.py``). ``aie_debug_attach.py`` drives systest here; SSH is for checks/hints, not XSDB.
 
 See: README.md **Deploy debugger**, ``aiedbg/unified_deploy.py``, architecture.md (lab stack).
 """
@@ -18,11 +18,10 @@ _ARGPARSE_DESCRIPTION = """\
 Runs clients/aie_debug_attach.py: systest + XSDB, optional BOOT + customer ELF, debug server ELF.
 
 Attach-only: pass --elf only (customer already on A72 #0). Full: --boot-bin and --customer-elf.
-Omit --farm-host to resolve the farm from --board via cluster-ping (same as aie_debug_attach.py).
+Farm host for SSH ping/TCP checks is resolved from --board via cluster-ping (same as aie_debug_attach.py).
 
 Examples:
   aiedbg-deploy --board BOARD --boot-bin PATH.BIN --customer-elf PATH.elf
-  aiedbg-deploy --farm-host HOST --board BOARD --boot-bin PATH.BIN --customer-elf PATH.elf
   aiedbg-deploy --board BOARD --then-cli --board-ip IP
 """
 
@@ -189,7 +188,7 @@ def run_deploy(args: argparse.Namespace) -> int:
 
     if not args.then_cli:
         farm_for_hint = farm_host or _lookup_farm_host(repo, args.board.strip(), args.board_type)
-        hint_host = farm_for_hint or "<farm-host>"
+        hint_host = farm_for_hint or "<ssh-to-farm-resolved-from-board>"
         print(
             "\n[lab_deploy_cli] Attach finished. Run the next commands on the farm "
             f"(ssh to {hint_host}), not necessarily on this machine — the board IP may "
@@ -208,7 +207,7 @@ def run_deploy(args: argparse.Namespace) -> int:
     target_host = farm_host or _lookup_farm_host(repo, args.board.strip(), args.board_type)
     if not target_host:
         print(
-            "lab_deploy_cli: need --farm-host or a resolvable --board for --then-cli (SSH).",
+            "lab_deploy_cli: need a resolvable --board (cluster-ping) for --then-cli (SSH).",
             file=sys.stderr,
         )
         return 2
@@ -235,7 +234,7 @@ def main() -> int:
         "--farm-host",
         default="",
         metavar="HOST",
-        help="Farm host for SSH/TCP verification (optional; resolved from --board via cluster-ping if omitted)",
+        help="Override farm host for SSH/TCP verification (default: resolved from --board via cluster-ping)",
     )
     p.add_argument(
         "--board-type",
@@ -245,7 +244,7 @@ def main() -> int:
     p.add_argument(
         "--board",
         default="",
-        help="Systest board name (e.g. vek280-4). Optional with --check-only if farm-host suffices.",
+        help="Systest board name (e.g. vek280-4). Used to resolve farm host for SSH checks when not passed explicitly.",
     )
     p.add_argument("--elf", type=Path, default=None, help="Path to debug server ELF")
     p.add_argument(

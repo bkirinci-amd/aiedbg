@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Customer-only XSDB deploy (no debug-server ELF) — aiebaremetal deploydemo manual two-console style.
+"""Customer-only XSDB deploy (no debug-server ELF) — lab two-console (XSDB + COM0) style.
 
 Purpose: ``device program`` boot image, ``dow`` customer ELF on APU #0, ``con``. Use when you
 only need the app on the board, not TCP :5555. With ``--com0-farm-host`` / ``AIEDBG_COM0_HOST``,
@@ -118,7 +118,7 @@ def _print_manual_farm_replay_2_3(
     elf_home = os.path.join(os.path.expanduser("~"), os.path.basename(elf_path))
     user = os.environ.get("USER", "<USERNAME>")
     elf_base = os.path.basename(elf_home)
-    print("\n=== Manual replay — deploydemo two-console flow ===", flush=True)
+    print("\n=== Manual replay — two-console XSDB + COM0 flow ===", flush=True)
     print("If the automated log above is unclear, run these steps yourself.", flush=True)
 
     print("\n--- Generalized (replace <…> with your site; tar defaults are 11 / 6 on many VEK280 labs) ---", flush=True)
@@ -387,7 +387,7 @@ def main() -> int:
         "--com0-farm-host",
         default=None,
         metavar="HOST",
-        help="SSH to this farm host in parallel for COM0 (deploydemo second client / COM0, e.g. muscaria18). "
+        help="SSH to this farm host in parallel for COM0 (second client / COM0, e.g. muscaria18). "
         "UART capture (default: print with XSDB after --com0-seconds; use --com0-live to stream). "
         "Also set AIEDBG_COM0_HOST. Requires passwordless SSH.",
     )
@@ -554,7 +554,7 @@ def main() -> int:
         if com0_host:
             print(
                 f"[COM0] Parallel session: ssh → {com0_host} → systest-client → connect com0 "
-                f"(deploydemo second client; UART for {args.com0_seconds:.0f}s after `con`).",
+                f"(second client / COM0; UART for {args.com0_seconds:.0f}s after `con`).",
                 flush=True,
             )
             stop_com0.clear()
@@ -622,7 +622,7 @@ def main() -> int:
             print(
                 "[Note] Application UART / printf output does not appear in this log without COM0. "
                 "XSDB dow section map / progress is not app stdout. Use --com0-farm-host or AIEDBG_COM0_HOST, "
-                "or open a second terminal: systest-client → connect com0 (deploydemo two-console flow).",
+                "or open a second terminal: systest-client → connect com0 (two-console flow).",
                 flush=True,
             )
 

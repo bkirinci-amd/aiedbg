@@ -29,28 +29,24 @@ aiedbg-deploy --help
 ```
 
 ---
+## Setup Example Application (working testkernel example)
 
-## Prebuilt debug server
-
-The prebuilt debug server ELF is `release/resnet_debug_server_dual_apu.elf`.
-
-To build the server or aiebaremetal example artifacts from source, see [buildfromsrc.md](buildfromsrc.md).
-
+Go to: [buildfromsrc.md — section 2](buildfromsrc.md#2-example-application-testkernel-vek280) for build and deploy steps.
 ---
 
-## Deploy debugger
+## Deploy debugger (working testkernel example)
 
 Run from your **aiedbg** clone. Replace `muscaria18`, `vek280-4`, and paths with your farm host, systest board, and aiebaremetal artifacts as needed.
 
 ### Full deploy
 
-Deploydemo-style layout: BOOT + customer on A72 #0, TCP debug server on A72 #1.
+Typical layout: BOOT + customer on A72 #0, TCP debug server on A72 #1. Paths below follow `example/testkernel` (see [buildfromsrc.md](buildfromsrc.md)).
 
 ```bash
 cd /path/to/aiedbg
 aiedbg-deploy --board vek280-4 \
-  --boot-bin /path/to/aiebaremetal/tutorial/deploydemo/dependency/testkernel.BIN \
-  --customer-elf /path/to/aiebaremetal/tutorial/deploydemo/main.elf
+  --boot-bin /path/to/aiebaremetal/example/testkernel/build/Vek280BOOT.BIN \
+  --customer-elf /path/to/aiebaremetal/example/testkernel/vek280.elf
 ```
 
 ---
@@ -93,11 +89,11 @@ python3 -m aiedbg --json mem --host 10.10.70.10 read 0 3 0x0 16
 
 ---
 
-## Example: testkernel hang lab
+## Setup Example Application (testkernel hang lab example)
 
-Uses `example/testkernel` with `gr.run(1)` commented out. Walkthrough: [buildfromsrc.md — section 3](buildfromsrc.md#3-example-break-and-debug-testkernel-hang-walkthrough).
+Go to: [buildfromsrc.md — section 3](buildfromsrc.md#3-walkthrough-stuck-app-testkernel-hang-lab) for setup of use case
 
-### Full deploy with debugger
+### Full deploy (`example/testkernel` with `gr.run(1)` commented out)
 
 ```bash
 cd /path/to/aiedbg
@@ -106,7 +102,7 @@ aiedbg-deploy --board vek280-4 \
   --customer-elf /path/to/aiebaremetal/example/testkernel/vek280.elf
 ```
 
-Optional UART-first pass: `aiedbg-deploy --customer-only` with `AIEDBG_COM0_HOST` and `--com0-seconds` per [buildfromsrc.md — section 3.3](buildfromsrc.md#33-automated-customer-app-deploy), then run the full deploy command above.
+## Expect: 
 
 ### Quick check
 
@@ -143,7 +139,7 @@ power 0
 ## Related docs
 
 - [docs/aie-debug-framework/README.md](docs/aie-debug-framework/README.md) — CLI and wire-format index, end-to-end flow
-- [buildfromsrc.md](buildfromsrc.md) — server ELF, deploydemo (section 2), testkernel hang (section 3)
+- [buildfromsrc.md](buildfromsrc.md) — server ELF (section 1), testkernel build/deploy (section 2), stuck-app hang lab (section 3)
 - [architecture.md](architecture.md) — design, wire protocol, opcodes, lab stack
 
 Copyright © 2026 Advanced Micro Devices, Inc.

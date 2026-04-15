@@ -1,13 +1,13 @@
 """Console entry ``aiedbg-deploy`` — one command for customer-only or full debugger farm deploy.
 
-Purpose: ``--board``, ``--boot-bin``, and ``--customer-elf`` with optional ``--farm-host``.
-Farm host is resolved via ``cluster-ping`` (same as ``clients/aie_debug_attach.py``) when omitted.
+Purpose: ``--board``, ``--boot-bin``, and ``--customer-elf``. Farm host for post-deploy SSH
+ping/TCP checks is resolved via ``cluster-ping`` from ``--board`` (same as ``clients/aie_debug_attach.py``).
 
 Usage:
   aiedbg-deploy --board vek280-4 --boot-bin ~/b.BIN --customer-elf ~/app.elf
       → full deploy (BOOT + customer + TCP debug server on A72 #1).
   aiedbg-deploy --customer-only --board vek280-4 --boot-bin ... --customer-elf ...
-      → customer only (deploydemo manual two-console style, no debug-server ELF).
+      → customer only (two-console XSDB + COM0 style, no debug-server ELF).
 
 See: README.md (full deploy), buildfromsrc.md (customer-only boot), ``scripts/lab_deploy_cli.py``,
 ``scripts/deploy_customer_lab.py``.
@@ -94,7 +94,7 @@ def main() -> int:
         prog="aiedbg-deploy",
         description="Farm deploy: BOOT + customer ELF; add TCP debug server unless --customer-only.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="Omit --farm-host to resolve the farm from the board name (cluster-ping). "
+        epilog="Farm host for verification SSH is resolved from --board (cluster-ping). "
         "Use --customer-only for BOOT + customer only (no debug-server ELF / :5555 check).",
     )
     p.add_argument("--board", required=True, help="Systest board name (e.g. vek280-4)")
@@ -109,7 +109,7 @@ def main() -> int:
         "--farm-host",
         default=None,
         metavar="HOST",
-        help="Farm host for SSH verification (optional; resolved from --board if omitted).",
+        help="Override farm host for SSH verification (default: resolved from --board via cluster-ping).",
     )
     p.add_argument(
         "--board-type",

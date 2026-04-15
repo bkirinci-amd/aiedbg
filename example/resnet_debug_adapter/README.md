@@ -53,31 +53,19 @@ Output: resnet_debug_server_dual_apu.elf
 
 ### 2. Build the customer app (testkernel example)
 
-Use your normal **BOOT.BIN** + customer **ELF** flow. One worked example in-repo: `tutorial/deploydemo/` (generate BOOT, build `main.elf`, etc.). You need something running or stuck on the board before debugging.
+Use your normal **BOOT.BIN** + customer **ELF** flow. The supported worked example is `example/testkernel` with `-bootgen` (VEK280, AIE gen 2). You need something running or stuck on the board before debugging.
 
 ```bash
 source /path/to/aiebaremetal/script/settings.sh 1
-pushd tutorial/deploydemo/dependency/aie
-make compile
-popd
-
-pushd tutorial/deploydemo/dependency
-source ./genmetacpp.sh
-source ./genbootbin.sh
-popd
-
-cd tutorial/deploydemo
-source ./build_baremetal.sh
-source ./buildmeta.sh
-source ./buildmain.sh
-source ./buildlocalbspelf.sh
+cd example/testkernel
+source ./build.sh 2 -bootgen
 ```
 
 ### 3. Copy the `.BIN` and `.elf` files to farm home (`~/`)
 
 ```bash
-cp tutorial/deploydemo/dependency/testkernel.BIN  ~/testkernel.BIN
-cp tutorial/deploydemo/main.elf                   ~/main.elf
+cp example/testkernel/build/Vek280BOOT.BIN ~/Vek280BOOT.BIN
+cp example/testkernel/vek280.elf             ~/vek280.elf
 
 cp example/resnet_debug_adapter/resnet_debug_server_dual_apu.elf ~/resnet_debug_server_dual_apu.elf
 cp example/resnet_debug_adapter/resnet_debug_server.elf         ~/resnet_debug_server.elf
@@ -97,7 +85,7 @@ On systest host console:
 [vek280-3] Systest# xsdb
 xsdb% conn
 xsdb% tar 11
-xsdb% device program /home/<your username>/testkernel.BIN
+xsdb% device program /home/<your username>/Vek280BOOT.BIN
 ```
 
 On second client console (serial):
@@ -116,7 +104,7 @@ Back on systest host console:
 ```text
 xsdb% tar 6
 xsdb% rst -proc
-xsdb% dow -force /home/<your username>/main.elf
+xsdb% dow -force /home/<your username>/vek280.elf
 xsdb% con
 ```
 
