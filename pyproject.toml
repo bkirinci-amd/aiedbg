@@ -55,6 +55,7 @@ exclude = [
 
 # Ship farm deploy + attach next to site-packages/ so aiedbg-deploy and repo_root layout work.
 [tool.hatch.build.targets.wheel.force-include]
+"aiedbg/aiedbg_ai_agent.md" = "aiedbg/aiedbg_ai_agent.md"
 "scripts/lab_deploy_cli.py" = "scripts/lab_deploy_cli.py"
 "scripts/deploy_customer_lab.py" = "scripts/deploy_customer_lab.py"
 "clients/aie_debug_attach.py" = "clients/aie_debug_attach.py"

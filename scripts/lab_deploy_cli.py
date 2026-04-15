@@ -179,6 +179,15 @@ def run_deploy(args: argparse.Namespace) -> int:
                     str(Path(args.customer_elf).expanduser().resolve()),
                 ]
             )
+            ch = (getattr(args, "com0_farm_host", None) or "").strip()
+            if ch:
+                cmd.extend(["--com0-farm-host", ch])
+                cmd.extend(["--com0-seconds", str(float(getattr(args, "com0_seconds", 20.0)))])
+            cu = (getattr(args, "com0_user", None) or "").strip()
+            if cu:
+                cmd.extend(["--com0-user", cu])
+            if getattr(args, "com0_live", False):
+                cmd.append("--com0-live")
         cmd.extend(["--board-ip", args.board_ip])
 
     print("[lab_deploy_cli] Running:", " ".join(cmd), flush=True)
@@ -275,6 +284,30 @@ def main() -> int:
         "--check-only",
         action="store_true",
         help="Probe TCP :5555 via the farm; no XSDB attach or ELF load.",
+    )
+    p.add_argument(
+        "--com0-farm-host",
+        default=None,
+        metavar="HOST",
+        help="With --boot-bin: forward to aie_debug_attach for parallel PS UART ($AIEDBG_COM0_HOST if unset).",
+    )
+    p.add_argument(
+        "--com0-seconds",
+        type=float,
+        default=20.0,
+        metavar="SEC",
+        help="UART capture seconds after `con` when COM0 host is set (default %(default)s).",
+    )
+    p.add_argument(
+        "--com0-user",
+        default=None,
+        metavar="USER",
+        help="SSH user for --com0-farm-host (default: $USER).",
+    )
+    p.add_argument(
+        "--com0-live",
+        action="store_true",
+        help="Stream parallel COM0 during capture (passed to aie_debug_attach).",
     )
     args = p.parse_args()
     return run_deploy(args)

@@ -55,19 +55,6 @@ def _xsdb_output_failed(text: str) -> bool:
     return any(m in t for m in _XSDB_FAIL_MARKERS)
 
 
-# Heuristic for COM0 follow-up hint (avoid hardcoding one app’s log strings).
-_UART_ERROR_HINT = re.compile(
-    r"(?i)(\b(error|fatal|panic|assertion failed)\b|\[[^\]\n]{0,120}error[^\]\n]{0,120}\])"
-)
-
-
-def _com0_uart_suggests_failure(blob: str) -> bool:
-    for line in (blob or "").splitlines():
-        if _UART_ERROR_HINT.search(line):
-            return True
-    return False
-
-
 def _xsdb_tail_for_display(buf: str | None, max_chars: int = 12000) -> str:
     """Text XSDB printed for the last command (pexpect `before`) — same as manual xsdb console."""
     if not buf:
@@ -305,11 +292,6 @@ def _com0_capture_worker(
                 "\n[COM0] connect com0 timed out (still capture partial UART below).\n",
                 mirror_stdout=mirror_stdout,
             )
-        _com0_echo(
-            chunks,
-            "\n[COM0] — capturing UART (deferred print after `con` wait unless --com0-live) —\n",
-            mirror_stdout=mirror_stdout,
-        )
         while not stop_evt.is_set():
             try:
                 piece = c.read_nonblocking(size=8192, timeout=1)
@@ -606,11 +588,7 @@ def main() -> int:
         child.expect(r"xsdb%", timeout=30)
         _append_xsdb_step(xsdb_log, "xsdb% con", child.before, skip_if_empty=True)
 
-        print(
-            "[Done] `con` issued — CPU left halted state. No debug-server ELF was loaded. "
-            "Check COM0 / UART or TCP :5555 (after full deploy) for app progress or hangs.",
-            flush=True,
-        )
+        print("[Done] `con` issued.", flush=True)
         if com0_thread is None:
             print(
                 "[Note] Application UART / printf output does not appear in this log without COM0. "
@@ -653,12 +631,6 @@ def main() -> int:
             if 0 < len(com0_blob.strip()) < 30:
                 print(
                     "[COM0] Very little text after `con` — confirm COM0 host, board slot, and cable.\n",
-                    flush=True,
-                )
-            if _com0_uart_suggests_failure(com0_blob):
-                print(
-                    "[COM0] UART includes lines that look like errors (e.g. ERROR/FATAL/PANIC or bracketed "
-                    "[…error…] tags). Compare with a known-good log or the manual COM0 session.",
                     flush=True,
                 )
 

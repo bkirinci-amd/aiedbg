@@ -1,4 +1,4 @@
-# AIEdbg CLI specification — `verified-tcp-flow`
+# AIEdbg CLI specification (TCP :5555)
 
 **Version:** 1.2 (April 2026)  
 **Source of truth:** `aiedbg/__main__.py`  
@@ -10,7 +10,7 @@ This document covers only **`aiedbg`** / **`python3 -m aiedbg`** (TCP **:5555** 
 
 **Farm XSDB deploy** (BOOT, customer ELF, loading the server ELF) is **not** part of this CLI. Use:
 
-- **`aiedbg-deploy`** — **`--board`**, **`--boot-bin`**, **`--customer-elf`** (farm host for SSH checks resolved via **`cluster-ping`** from **`--board`**). **Full** deploy (default): see [README.md](../../README.md#deploy-debugger). **`--customer-only`**: [buildfromsrc.md](../../buildfromsrc.md#22-deploy-application-to-board) — optional **`--com0-farm-host`** / **`AIEDBG_COM0_HOST`**, **`--com0-seconds`**, **`--com0-live`** (UART capture; see **`aiedbg-deploy --help`**).
+- **`aiedbg-deploy`** — **`--board`**, **`--boot-bin`**, **`--customer-elf`** (farm host for SSH checks resolved via **`cluster-ping`** from **`--board`**). **Full** deploy (default): see [README.md](../../README.md#deploy-debugger). **`--customer-only`**: [buildfromsrc.md](../../buildfromsrc.md#22-deploy-application-to-board). **Both** modes accept optional parallel COM0: **`--com0-farm-host`** / **`AIEDBG_COM0_HOST`**, **`--com0-seconds`**, **`--com0-user`**, **`--com0-live`** (see **`aiedbg-deploy --help`** and [architecture.md](../../architecture.md)).
 
 `aiedbg --help` prints a one-line epilog pointing at those entry points and [README.md](../../README.md).
 
@@ -98,4 +98,4 @@ The following are **not** implemented as `aiedbg` subcommands here:
 
 ## Documentation
 
-Procedural: [README.md](../../README.md). Builds: [buildfromsrc.md](../../buildfromsrc.md). Opcode ↔ CLI table: [architecture.md](../../architecture.md). **AI agents:** [example/resnet_debug_adapter/TCP_WITH_AI_AGENT.md](../../example/resnet_debug_adapter/TCP_WITH_AI_AGENT.md). Index: [README.md in this folder](README.md).
+Procedural: [README.md](../../README.md). Builds: [buildfromsrc.md](../../buildfromsrc.md). Opcode ↔ CLI table: [architecture.md](../../architecture.md). **AI agents:** [aiedbg/aiedbg_ai_agent.md](../../aiedbg/aiedbg_ai_agent.md) (package dir). Index: [README.md in this folder](README.md).

@@ -103,7 +103,7 @@ Each section has:
 
 **Do not chase**
 
-- Replacing **binary TCP** with **TCL scraping** as the default agent path — fragile; TCP stays the **reference** transport for `verified-tcp-flow`.
+- Replacing **binary TCP** with **TCL scraping** as the default agent path — fragile; TCP stays the **reference** transport for agent-driven AIE inspection in this repo.
 
 ---
 

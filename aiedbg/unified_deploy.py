@@ -137,15 +137,15 @@ def main() -> int:
         "--com0-farm-host",
         default=None,
         metavar="HOST",
-        help="With --customer-only: SSH here in parallel for COM0 (tutorial second client). "
-        "Or set AIEDBG_COM0_HOST.",
+        help="Parallel COM0 (SSH → systest-client → connect com0): with --customer-only, or full deploy "
+        "with BOOT + customer. Or set AIEDBG_COM0_HOST.",
     )
     p.add_argument(
         "--com0-seconds",
         type=float,
         default=20.0,
         metavar="SEC",
-        help="With --customer-only and --com0-farm-host: UART capture seconds after `con` (default 20).",
+        help="UART capture seconds after `con` when a COM0 host is set (default 20).",
     )
     p.add_argument(
         "--com0-user",
@@ -156,7 +156,7 @@ def main() -> int:
     p.add_argument(
         "--com0-live",
         action="store_true",
-        help="With --customer-only + COM0: stream UART during capture (default: defer print until after wait).",
+        help="Stream UART during COM0 capture (default: buffer and print after the wait).",
     )
     args = p.parse_args()
 
@@ -198,6 +198,10 @@ def main() -> int:
         customer_elf=args.customer_elf,
         check_only=False,
         board_type=args.board_type,
+        com0_farm_host=args.com0_farm_host,
+        com0_seconds=args.com0_seconds,
+        com0_user=args.com0_user,
+        com0_live=args.com0_live,
     )
     return int(mod.run_deploy(ns))
 

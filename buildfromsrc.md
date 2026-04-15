@@ -48,40 +48,8 @@ aiedbg-deploy --customer-only --board vek280-4 \
   --com0-seconds 25
 ```
 
-**Expected outcome:** The script finishes without any XSDB failure markers
+**Expected outcome:** The script finishes without any XSDB failure markers and you see "Test Passed"
 
-### 2.3 Manual two-console check (optional)
-
-If you would like to deploy to the board manually, follow steps below:
-Assume board `vek280-4` and APU target **6**:
-
-**Systest host**
-
-```bash
-<host username>:~$ /proj/systest/bin/systest vek280-4
-[vek280-4] Systest# power 0 power 1
-[vek280-4] Systest# xsdb
-xsdb% conn
-xsdb% tar 11
-xsdb% device program /home/<your username>/Vek280BOOT.BIN
-```
-
-**Second client (COM0)**
-
-```bash
-ssh muscaria18
-muscaria18:~% /opt/systest/common/bin/systest-client
-[vek280-4] Systest# connect com0
-```
-
-**Systest host (XSDB again)**
-
-```bash
-xsdb% tar 6
-xsdb% rst -proc
-xsdb% dow -force /home/<your username>/vek280.elf
-xsdb% con
-```
 
 ### 2.4 Next steps: [README.md — Deploy debugger](README.md#deploy-debugger) and [Run](README.md#run) to deploy aiedbg and show cli functionality.
 
@@ -94,7 +62,7 @@ Purpose: Practice integrating aiedbg tool with ai agent
 
 ### 3.1 Break the application
 
-In `example/testkernel/src/graph.cpp`, comment out all `gr.run(1);`.
+In `example/testkernel/src/graph.cpp`, comment out `gr.run(1);`.
 
 ### 3.2 Rebuild
 
@@ -103,7 +71,6 @@ From the **aiebaremetal** repository root (same as section 2.1):
 ```bash
 cd example/testkernel
 source ./build.sh 2 -bootgen
-
 cp /path/to/aiebaremetal/example/testkernel/vek280.elf ~/
 cp /path/to/aiebaremetal/example/testkernel/build/Vek280BOOT.BIN ~/
 ```
@@ -112,9 +79,9 @@ cp /path/to/aiebaremetal/example/testkernel/build/Vek280BOOT.BIN ~/
 
 Use the same **customer-only** flow as in [section 2.2](#22-deploy-application-to-board). XSDB is often quiet after `con`; use parallel or manual COM0 (same flags as section 2.2, or the two-console sequence in section 2.3) to see UART.
 
-**Expected outcome:** The ELF runs but the graph never starts because `gr.run(1)` is commented out; `gr.wait()` may hang after `con`. COM0 may show little forward progress or stall where the graph would have started.
+**Expected outcome:** The ELF runs but the graph never starts because `gr.run(1)` is commented out, no "Test passed message" as `gr.wait()` may hang after `con`. COM0 may show little forward progress or stall where the graph should have started.
 
-### 3.4 Next Steps: Go to [README.md — Example: testkernel hang lab](README.md#example-testkernel-hang-lab) for full `aiedbg-deploy` and using ai agent to investigate issue
+### 3.4 Next Steps: Go to [README.md — Example: testkernel hang lab](README.md#example-testkernel-hang-lab) to use ai agent with aiedbg deploy to investigate issue
 
 ---
 

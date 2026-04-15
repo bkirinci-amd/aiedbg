@@ -44,13 +44,16 @@ Typical layout: BOOT + customer on A72 #0, TCP debug server on A72 #1. Paths bel
 
 ```bash
 cd /path/to/aiedbg
+export AIEDBG_COM0_HOST=muscaria18
 aiedbg-deploy --board vek280-4 \
   --boot-bin ~/Vek280BOOT.BIN \
-  --customer-elf ~/vek280.elf
+  --customer-elf ~/vek280.elf \
+  --com0-seconds 25
 ```
 ---
 
 ## Run
+Below is *current cli functionality* provided by aiedbg. You can run these commands, if you'd like to practice debugging a specific use case go to the next section.
 
 Default board IP **10.10.70.10** and TCP **5555** match `example/resnet_debug_adapter/main.c` unless you change them.
 
@@ -98,20 +101,18 @@ Go to: [buildfromsrc.md — section 3](buildfromsrc.md#3-walkthrough-stuck-app-t
 cd /path/to/aiedbg
 aiedbg-deploy --board vek280-4 \
   --boot-bin ~/Vek280BOOT.BIN \
-  --customer-elf ~/vek280.elf
+  --customer-elf ~/vek280.elf \
+  --com0-seconds 25
 ```
 
-## Expect: 
-
-### Quick check
+### Quick connection check
 
 ```bash
 ssh user@muscaria18
 ping -c 2 10.10.70.10
 python3 -m aiedbg --json tile list --host 10.10.70.10
 ```
-
-Then use `aiedbg` against the board as needed.
+Then follow next section to debug this issue with AI Agent.
 
 ---
 
@@ -120,23 +121,16 @@ Then use `aiedbg` against the board as needed.
 **PROMPT** — open a new Claude Code chat and paste (edit host, board, IP as needed):
 
 ```text
-Read example/resnet_debug_adapter/TCP_WITH_AI_AGENT.md. The AIE app on vek280-4 is stuck after con. The debug server is reachable at 10.10.70.10:5555 from the farm. Farm host is muscaria18. Use python3 -m aiedbg per its --help to read AIE state and infer root cause from registers.
+Read aiedbg/aiedbg_ai_agent.md. The AIE app on vek280-4 is stuck after con. The debug server is reachable at 10.10.70.10:5555 from the farm. Farm host is muscaria18. cd to the aiedbg clone on the farm, then use python3 -m aiedbg to read AIE state and infer root cause of issue from registers.
 ```
 
 After the agent helps narrow the cause, apply fixes and rerun your board flow to confirm.
-
-**Power off when done:** automation may leave the session open. From systest:
-
-```bash
-/proj/systest/bin/systest vek280-4
-# wait for: [vek280-4] Systest#
-power 0
-```
 
 ---
 
 ## Related docs
 
+- [aiedbg/aiedbg_ai_agent.md](aiedbg/aiedbg_ai_agent.md) — farm SSH, **`aiedbg` flag order**, copy-paste reads (for humans and AI agents)
 - [docs/aie-debug-framework/README.md](docs/aie-debug-framework/README.md) — CLI and wire-format index, end-to-end flow
 - [buildfromsrc.md](buildfromsrc.md) — server ELF (section 1), testkernel build/deploy (section 2), stuck-app hang lab (section 3)
 - [architecture.md](architecture.md) — design, wire protocol, opcodes, lab stack
