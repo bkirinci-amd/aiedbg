@@ -1,0 +1,206 @@
+"""Console entry ``aiedbg-deploy`` — one command for customer-only or full debugger farm deploy.
+
+Purpose: ``--board``, ``--boot-bin``, and ``--customer-elf`` with optional ``--farm-host``.
+Farm host is resolved via ``cluster-ping`` (same as ``clients/aie_debug_attach.py``) when omitted.
+
+Usage:
+  aiedbg-deploy --board vek280-4 --boot-bin ~/b.BIN --customer-elf ~/app.elf
+      → full deploy (BOOT + customer + TCP debug server on A72 #1).
+  aiedbg-deploy --customer-only --board vek280-4 --boot-bin ... --customer-elf ...
+      → customer only (deploydemo manual two-console style, no debug-server ELF).
+
+See: README.md (full deploy), buildfromsrc.md (customer-only boot), ``scripts/lab_deploy_cli.py``,
+``scripts/deploy_customer_lab.py``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import sys
+from pathlib import Path
+
+
+def _repo_root() -> Path:
+    here = Path(__file__).resolve().parent.parent
+
+    def is_aiedbg_repo(d: Path) -> bool:
+        return (
+            (d / "pyproject.toml").is_file()
+            and (d / "scripts" / "lab_deploy_cli.py").is_file()
+            and (d / "scripts" / "deploy_customer_lab.py").is_file()
+        )
+
+    start = Path.cwd().resolve()
+    for d in [start, *start.parents]:
+        if is_aiedbg_repo(d):
+            return d
+    return here
+
+
+def _run_customer_lab(
+    repo: Path,
+    board: str,
+    boot_bin: Path,
+    customer_elf: Path,
+    *,
+    com0_farm_host: str | None = None,
+    com0_seconds: float = 20.0,
+    com0_user: str | None = None,
+    com0_live: bool = False,
+) -> int:
+    script = repo / "scripts" / "deploy_customer_lab.py"
+    if not script.is_file():
+        print(f"aiedbg-deploy: deploy_customer_lab.py not found at {script}", file=sys.stderr)
+        return 2
+    spec = importlib.util.spec_from_file_location("deploy_customer_lab", script)
+    if spec is None or spec.loader is None:
+        print("aiedbg-deploy: could not load deploy_customer_lab.py", file=sys.stderr)
+        return 2
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    old = sys.argv
+    try:
+        argv = [
+            "deploy_customer_lab.py",
+            "--board",
+            board,
+            "--boot-bin",
+            str(boot_bin.expanduser().resolve()),
+            "--customer-elf",
+            str(customer_elf.expanduser().resolve()),
+        ]
+        if com0_farm_host:
+            argv.extend(["--com0-farm-host", com0_farm_host.strip()])
+            argv.extend(["--com0-seconds", str(com0_seconds)])
+        if com0_user:
+            argv.extend(["--com0-user", com0_user.strip()])
+        if com0_live:
+            argv.append("--com0-live")
+        sys.argv = argv
+        return int(mod.main())
+    finally:
+        sys.argv = old
+
+
+def main() -> int:
+    repo = _repo_root()
+    lab_script = repo / "scripts" / "lab_deploy_cli.py"
+    if not lab_script.is_file():
+        print(f"aiedbg-deploy: lab_deploy_cli.py not found at {lab_script}", file=sys.stderr)
+        return 2
+
+    p = argparse.ArgumentParser(
+        prog="aiedbg-deploy",
+        description="Farm deploy: BOOT + customer ELF; add TCP debug server unless --customer-only.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="Omit --farm-host to resolve the farm from the board name (cluster-ping). "
+        "Use --customer-only for BOOT + customer only (no debug-server ELF / :5555 check).",
+    )
+    p.add_argument("--board", required=True, help="Systest board name (e.g. vek280-4)")
+    p.add_argument("--boot-bin", type=Path, required=True, help="Boot image for device program")
+    p.add_argument("--customer-elf", type=Path, required=True, help="Customer ELF for A72 #0")
+    p.add_argument(
+        "--customer-only",
+        action="store_true",
+        help="Only program BOOT and load customer ELF (no debug-server ELF / :5555).",
+    )
+    p.add_argument(
+        "--farm-host",
+        default=None,
+        metavar="HOST",
+        help="Farm host for SSH verification (optional; resolved from --board if omitted).",
+    )
+    p.add_argument(
+        "--board-type",
+        default="vek280",
+        help="Board type for cluster-ping when resolving farm host (default: vek280)",
+    )
+    p.add_argument(
+        "--board-ip",
+        default=None,
+        help="Board L2 IP for TCP checks (debugger only; default 10.10.70.10 or AIEDBG_BOARD_IP)",
+    )
+    p.add_argument("--elf", type=Path, default=None, help="Debug server ELF (debugger only)")
+    p.add_argument(
+        "--then-cli",
+        action="store_true",
+        help="After debugger deploy, SSH to farm and run python3 -m aiedbg",
+    )
+    p.add_argument("--aiedbg-args", default=None, help="Args for --then-cli")
+    p.add_argument(
+        "--ssh-user",
+        default=None,
+        help="SSH user for farm (default: $USER)",
+    )
+    p.add_argument(
+        "--com0-farm-host",
+        default=None,
+        metavar="HOST",
+        help="With --customer-only: SSH here in parallel for COM0 (tutorial second client). "
+        "Or set AIEDBG_COM0_HOST.",
+    )
+    p.add_argument(
+        "--com0-seconds",
+        type=float,
+        default=20.0,
+        metavar="SEC",
+        help="With --customer-only and --com0-farm-host: UART capture seconds after `con` (default 20).",
+    )
+    p.add_argument(
+        "--com0-user",
+        default=None,
+        metavar="USER",
+        help="SSH user for --com0-farm-host (default: $USER).",
+    )
+    p.add_argument(
+        "--com0-live",
+        action="store_true",
+        help="With --customer-only + COM0: stream UART during capture (default: defer print until after wait).",
+    )
+    args = p.parse_args()
+
+    if args.customer_only:
+        return _run_customer_lab(
+            repo,
+            args.board.strip(),
+            args.boot_bin,
+            args.customer_elf,
+            com0_farm_host=args.com0_farm_host,
+            com0_seconds=args.com0_seconds,
+            com0_user=args.com0_user,
+            com0_live=args.com0_live,
+        )
+
+    spec = importlib.util.spec_from_file_location("lab_deploy_cli", lab_script)
+    if spec is None or spec.loader is None:
+        print("aiedbg-deploy: could not load lab_deploy_cli.py", file=sys.stderr)
+        return 2
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    import os
+
+    board_ip = args.board_ip if args.board_ip is not None else os.environ.get(
+        "AIEDBG_BOARD_IP", "10.10.70.10"
+    )
+    ssh_user = args.ssh_user if args.ssh_user is not None else os.environ.get("USER", "")
+
+    ns = argparse.Namespace(
+        farm_host=args.farm_host or "",
+        board=args.board.strip(),
+        elf=args.elf,
+        board_ip=board_ip,
+        then_cli=args.then_cli,
+        aiedbg_args=args.aiedbg_args,
+        ssh_user=ssh_user,
+        boot_bin=args.boot_bin,
+        customer_elf=args.customer_elf,
+        check_only=False,
+        board_type=args.board_type,
+    )
+    return int(mod.run_deploy(ns))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

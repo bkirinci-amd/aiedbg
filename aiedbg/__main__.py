@@ -1,4 +1,16 @@
-"""python3 -m aiedbg — see docs/aie-debug-framework/aiedbg-cli-spec.md."""
+"""Host TCP CLI for the baremetal AIE debug server (lwIP :5555).
+
+Purpose: After the board runs ``resnet_debug_server_dual_apu.elf`` on an APU core, this module
+implements ``aiedbg`` / ``python3 -m aiedbg`` — tile list, scan cores, reg/mem read-write over
+the binary protocol (see ``aiedbg/baremetal.py`` and ``binary_protocol.h``).
+
+Usage: ``aiedbg [--json] [-t baremetal://HOST[:PORT]] {tile,scan,reg,mem} ...``
+       Or ``--host`` on each subcommand (placement rules in docs).
+
+Farm XSDB / BOOT / ELF load is *not* here — use ``aiedbg-deploy`` (README.md); customer-only boot: ``aiedbg-deploy --customer-only`` in **buildfromsrc.md** section 2.
+
+Spec: docs/aie-debug-framework/aiedbg-cli-spec.md
+"""
 
 from __future__ import annotations
 
@@ -111,7 +123,13 @@ def _cmd_scan_cores(
 
 
 def main() -> int:
-    root = argparse.ArgumentParser(prog="aiedbg", description="AIEdbg — baremetal AIE debug CLI")
+    root = argparse.ArgumentParser(
+        prog="aiedbg",
+        description="TCP client for the baremetal AIE debug server (:5555): tile list, core scan, reg/mem.",
+        epilog="Farm XSDB: aiedbg-deploy (--board, --boot-bin, --customer-elf); "
+        "customer-only: --customer-only (see buildfromsrc.md section 2).",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     root.add_argument(
         "--json",
         action="store_true",

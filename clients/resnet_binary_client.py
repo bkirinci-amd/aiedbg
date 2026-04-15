@@ -1,17 +1,15 @@
 #!/usr/bin/env python3
-"""TCP client for the VEK280 AIE debug server (binary protocol on port 5555).
+"""Standalone TCP probe for the baremetal debug server (:5555) — same protocol as ``aiedbg``.
 
-Connects to BOARD_IP:5555 and reads/writes AIE registers and memory.
-Must run on the farm host (e.g. muscaria18) which is on the same L2 segment
-as the board. From your workstation, invoke via:
-  ssh USER@muscaria18 "python3 ~/resnet_binary_client.py BOARD_IP --info"
+Purpose: Low-level read/write and quick checks (``--info``, ``--tile-list``) when you want a
+single script on ``~/`` after deploy. Used by ``aie_debug_attach.py`` for farm-side verification.
 
-Layout must match example/resnet_debug_adapter/src/binary_protocol.h (packed LE).
+Usage: Prefer ``python3 -m aiedbg`` for JSON/agent workflows. This client is ideal from the farm:
+  ``ssh USER@FARM "python3 ~/resnet_binary_client.py BOARD_IP --info"``
+  Writes need ``--confirm-write`` (can disturb a live graph).
 
-Tile kinds and core-status decode match ``aiedbg/tile_map.py`` and ``aiedbg/core_status.py`` so
-``--tile-list`` / ``--scan-cores`` align with ``python3 -m aiedbg tile list`` / ``scan cores``.
-
-Writes require ``--confirm-write`` (see README) — XAie_Write32 can disturb a live graph.
+Contract: Framing/opcodes match ``example/resnet_debug_adapter/src/binary_protocol.h``; tile/core
+summaries align with ``aiedbg/tile_map.py`` and ``aiedbg/core_status.py``.
 """
 
 from __future__ import annotations

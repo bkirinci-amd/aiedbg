@@ -1,9 +1,18 @@
 # AIEdbg CLI specification — `verified-tcp-flow`
 
-**Version:** 1.1-verified (April 2026)  
-**Branch:** `verified-tcp-flow`  
+**Version:** 1.2 (April 2026)  
 **Source of truth:** `aiedbg/__main__.py`  
 **Wire protocol:** v1.2 opcodes — see [aiedbg-low-level-api.md](aiedbg-low-level-api.md)
+
+## Scope
+
+This document covers only **`aiedbg`** / **`python3 -m aiedbg`** (TCP **:5555** to the debug server).
+
+**Farm XSDB deploy** (BOOT, customer ELF, loading the server ELF) is **not** part of this CLI. Use:
+
+- **`aiedbg-deploy`** — **`--board`**, **`--boot-bin`**, **`--customer-elf`** (optional **`--farm-host`**; farm resolved via **`cluster-ping`** when omitted). **Full** deploy (default): see [README.md](../../README.md#deploy-debugger). **`--customer-only`**: [buildfromsrc.md](../../buildfromsrc.md#customer-only-boot-on-the-farm) — optional **`--com0-farm-host`** / **`AIEDBG_COM0_HOST`**, **`--com0-seconds`**, **`--com0-live`** (UART capture; see **`aiedbg-deploy --help`**).
+
+`aiedbg --help` prints a one-line epilog pointing at those entry points and [README.md](../../README.md).
 
 ## Invocation
 
@@ -80,13 +89,13 @@ python3 -m aiedbg mem --host 10.10.70.10 read COL ROW ADDR NWORDS
 python3 -m aiedbg -t baremetal://10.10.70.10 mem read COL ROW ADDR NWORDS
 ```
 
-## Not in this branch
+## Not in this CLI
 
-The following are **not** CLI commands here (see **`extended-features`** for experiments):
+The following are **not** implemented as `aiedbg` subcommands here:
 
 - `scan locks`, `scan dma`, `scan performance`
 - High-level `AieDebugger` façade in a separate `api` module
 
 ## Documentation
 
-Procedural quickstart: [README.md](../../README.md) (**Install**, **Deploy**, **Run**). Wire opcode ↔ CLI table: [architecture.md](../../architecture.md). **AI agents** (farm SSH, **`--json`**): [example/resnet_debug_adapter/TCP_WITH_AI_AGENT.md](../../example/resnet_debug_adapter/TCP_WITH_AI_AGENT.md). Index: [docs/aie-debug-framework/README.md](README.md).
+Procedural: [README.md](../../README.md). Builds: [buildfromsrc.md](../../buildfromsrc.md). Opcode ↔ CLI table: [architecture.md](../../architecture.md). **AI agents:** [example/resnet_debug_adapter/TCP_WITH_AI_AGENT.md](../../example/resnet_debug_adapter/TCP_WITH_AI_AGENT.md). Index: [README.md in this folder](README.md).

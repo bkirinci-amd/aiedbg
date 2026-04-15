@@ -41,7 +41,7 @@ dev = ["pytest>=7.0", "black", "mypy", "flake8"]
 
 [project.scripts]
 aiedbg = "aiedbg.__main__:main"
-aiedbg-deploy = "aiedbg.deploy:main"
+aiedbg-deploy = "aiedbg.unified_deploy:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["aiedbg"]
@@ -56,6 +56,7 @@ exclude = [
 # Ship farm deploy + attach next to site-packages/ so aiedbg-deploy and repo_root layout work.
 [tool.hatch.build.targets.wheel.force-include]
 "scripts/lab_deploy_cli.py" = "scripts/lab_deploy_cli.py"
+"scripts/deploy_customer_lab.py" = "scripts/deploy_customer_lab.py"
 "clients/aie_debug_attach.py" = "clients/aie_debug_attach.py"
 "clients/resnet_binary_client.py" = "clients/resnet_binary_client.py"
 

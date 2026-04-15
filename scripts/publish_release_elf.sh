@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copy a built debug-server ELF into release/ for commit (after Vitis build — buildfromsrc.md §1).
+# Copy a built debug-server ELF into release/ for commit (after Vitis build — buildfromsrc.md section 1).
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 if [[ -n "${1:-}" ]]; then
@@ -13,7 +13,7 @@ DST="${2:-$ROOT/release/resnet_debug_server_dual_apu.elf}"
 
 if [[ ! -f "$SRC" ]]; then
   echo "publish_release_elf: missing build output: $SRC" >&2
-  echo "  Build in aiebaremetal (buildfromsrc.md §1), then either:" >&2
+  echo "  Build in aiebaremetal (buildfromsrc.md section 1), then either:" >&2
   echo "    $0 /path/to/aiebaremetal/example/resnet_debug_adapter/resnet_debug_server_dual_apu.elf" >&2
   echo "  or: export AIE_BAREMETAL_ROOT=/path/to/aiebaremetal && $0" >&2
   exit 1

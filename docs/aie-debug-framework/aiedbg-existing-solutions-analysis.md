@@ -4,7 +4,7 @@
 
 **Status:** April 2026
 
-**Related:** Root [`architecture.md`](../../architecture.md) (*Future complete architecture*), [aiedbg-low-level-api.md](aiedbg-low-level-api.md) (wire contract).
+**Related:** Root [`architecture.md`](../../architecture.md) (lab stack + TCP mapping), [aiedbg-low-level-api.md](aiedbg-low-level-api.md) (wire contract).
 
 ---
 

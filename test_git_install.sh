@@ -64,14 +64,11 @@ test_installation() {
     aiedbg --help > /dev/null
     echo "✓ 'aiedbg' console script works"
 
-    # Test 4: Console script 'aiedbg-deploy' exists and works (if implemented)
+    # Test 4: Console script 'aiedbg-deploy' exists and works
     echo "Test 4: Testing 'aiedbg-deploy' console script..."
-    if which aiedbg-deploy > /dev/null; then
-        aiedbg-deploy --help > /dev/null || echo "⚠ 'aiedbg-deploy' exists but help failed (may need lab_deploy_cli.py)"
-        echo "✓ 'aiedbg-deploy' console script exists"
-    else
-        echo "⚠ 'aiedbg-deploy' console script not found (may not be implemented yet)"
-    fi
+    which aiedbg-deploy > /dev/null || { echo "✗ 'aiedbg-deploy' not found in PATH"; return 1; }
+    aiedbg-deploy --help > /dev/null || echo "⚠ 'aiedbg-deploy' --help failed"
+    echo "✓ 'aiedbg-deploy' console script works"
 
     # Test 5: Check installed files include expected components
     echo "Test 5: Checking installed package contents..."

@@ -1,26 +1,33 @@
 #!/usr/bin/env python3
-from __future__ import annotations
+"""Farm full deploy driver — subprocess to ``clients/aie_debug_attach.py``.
 
-"""Farm deploy wrapper: subprocess to clients/aie_debug_attach.py (that script SSHs/systest/XSDB).
+Purpose: Wrap XSDB/systest automation so users run ``aiedbg-deploy`` (pip) or this
+script directly. Resolves default debug-server ``--elf`` from ``release/`` or the clone.
 
-README.md Deploy · architecture.md (lab deploy stack).
+Usage: Requires ``/proj/systest/bin/systest`` on *this* host (usually ssh to farm). Pass
+``--farm-host`` so TCP/ping verification runs over SSH to that host when the board L2 is not
+reachable locally. ``aie_debug_attach.py`` drives systest here; SSH is for checks/hints, not XSDB.
+
+See: README.md **Deploy debugger**, ``aiedbg/unified_deploy.py``, architecture.md (lab stack).
 """
+
+from __future__ import annotations
 
 # Shown at top of --help only; plain text (argparse does not render markdown).
 _ARGPARSE_DESCRIPTION = """\
-Invokes clients/aie_debug_attach.py on this machine; that script opens SSH to the farm and
-drives systest/XSDB (load ELF, optional BOOT + customer ELF).
+Runs clients/aie_debug_attach.py: systest + XSDB, optional BOOT + customer ELF, debug server ELF.
 
-Attach-only: debug-server ELF on A72 #1 (customer already on A72 #0). Full lab: add
---boot-bin and --customer-elf. Prefer cwd inside an aiedbg clone so release/*.elf is found, or --elf.
+Attach-only: pass --elf only (customer already on A72 #0). Full: --boot-bin and --customer-elf.
+Omit --farm-host to resolve the farm from --board via cluster-ping (same as aie_debug_attach.py).
 
 Examples:
-  aiedbg-deploy --farm-host HOST --board BOARD
+  aiedbg-deploy --board BOARD --boot-bin PATH.BIN --customer-elf PATH.elf
   aiedbg-deploy --farm-host HOST --board BOARD --boot-bin PATH.BIN --customer-elf PATH.elf
-  aiedbg-deploy --farm-host HOST --board BOARD --then-cli --board-ip IP
+  aiedbg-deploy --board BOARD --then-cli --board-ip IP
 """
 
 import argparse
+import importlib.util
 import os
 import subprocess
 import sys
@@ -64,6 +71,23 @@ def _is_plausible_elf(path: Path) -> bool:
         return False
 
 
+def _lookup_farm_host(repo: Path, board: str, board_type: str) -> str:
+    """Resolve farm hostname for a systest board name (cluster-ping)."""
+    attach = repo / "clients" / "aie_debug_attach.py"
+    if not attach.is_file():
+        return ""
+    try:
+        spec = importlib.util.spec_from_file_location("_lab_aie_attach", attach)
+        if spec is None or spec.loader is None:
+            return ""
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        found = mod.lookup_farm_host(board_type, board)
+        return found or ""
+    except Exception:
+        return ""
+
+
 def _default_elf(repo: Path) -> Path:
     candidates = [
         repo / "release" / "resnet_debug_server_dual_apu.elf",
@@ -81,6 +105,121 @@ def _default_elf(repo: Path) -> Path:
     )
 
 
+def run_deploy(args: argparse.Namespace) -> int:
+    """Run deploy using a populated argparse.Namespace (used by ``aiedbg-deploy``)."""
+    repo = _repo_root()
+    attach = repo / "clients" / "aie_debug_attach.py"
+    if not attach.is_file():
+        print("lab_deploy_cli: expected clients/aie_debug_attach.py next to scripts/", file=sys.stderr)
+        return 2
+
+    if not hasattr(args, "board_type") or not str(getattr(args, "board_type", "")).strip():
+        args.board_type = "vek280"
+
+    if not args.check_only and not args.board.strip():
+        print(
+            "lab_deploy_cli: --board is required unless using --check-only.",
+            file=sys.stderr,
+        )
+        return 2
+
+    if (args.boot_bin is None) != (args.customer_elf is None):
+        print(
+            "lab_deploy_cli: --boot-bin and --customer-elf must be given together.",
+            file=sys.stderr,
+        )
+        return 2
+
+    if args.check_only and (args.boot_bin is not None or args.customer_elf is not None):
+        print(
+            "lab_deploy_cli: --check-only cannot be combined with --boot-bin / --customer-elf.",
+            file=sys.stderr,
+        )
+        return 2
+
+    if args.check_only and args.then_cli:
+        print("lab_deploy_cli: --check-only cannot be combined with --then-cli.", file=sys.stderr)
+        return 2
+
+    farm_host = (args.farm_host or "").strip()
+    if not farm_host and args.board.strip():
+        farm_host = _lookup_farm_host(repo, args.board.strip(), args.board_type)
+        if farm_host:
+            print(f"[lab_deploy_cli] Resolved farm host from board: {farm_host}", flush=True)
+
+    cmd = [sys.executable, str(attach)]
+    if farm_host:
+        cmd.extend(["--farm-host", farm_host])
+    cmd.extend(["--board-type", args.board_type])
+
+    if args.check_only:
+        cmd.append("--check-only")
+        if args.board.strip():
+            cmd.extend(["--board", args.board.strip()])
+        cmd.extend(["--board-ip", args.board_ip])
+    else:
+        try:
+            elf = Path(args.elf) if args.elf else _default_elf(repo)
+        except FileNotFoundError as e:
+            print(f"lab_deploy_cli: {e}", file=sys.stderr)
+            return 2
+        cmd.extend(
+            [
+                "--elf",
+                str(elf.resolve()),
+                "--board",
+                args.board.strip(),
+            ]
+        )
+        if args.boot_bin is not None:
+            cmd.extend(
+                [
+                    "--boot-bin",
+                    str(Path(args.boot_bin).expanduser().resolve()),
+                    "--customer-elf",
+                    str(Path(args.customer_elf).expanduser().resolve()),
+                ]
+            )
+        cmd.extend(["--board-ip", args.board_ip])
+
+    print("[lab_deploy_cli] Running:", " ".join(cmd), flush=True)
+    r = subprocess.run(cmd, cwd=str(repo))
+    if r.returncode != 0:
+        return r.returncode
+
+    if not args.then_cli:
+        farm_for_hint = farm_host or _lookup_farm_host(repo, args.board.strip(), args.board_type)
+        hint_host = farm_for_hint or "<farm-host>"
+        print(
+            "\n[lab_deploy_cli] Attach finished. Run the next commands on the farm "
+            f"(ssh to {hint_host}), not necessarily on this machine — the board IP may "
+            "only be reachable from the farm:\n"
+            f"  python3 ~/resnet_binary_client.py {args.board_ip} --info\n"
+            f"  python3 -m aiedbg scan cores --host {args.board_ip}",
+            flush=True,
+        )
+        return 0
+
+    aiedbg_args = args.aiedbg_args
+    if not aiedbg_args:
+        aiedbg_args = f"scan cores --host {args.board_ip}"
+
+    user = args.ssh_user
+    target_host = farm_host or _lookup_farm_host(repo, args.board.strip(), args.board_type)
+    if not target_host:
+        print(
+            "lab_deploy_cli: need --farm-host or a resolvable --board for --then-cli (SSH).",
+            file=sys.stderr,
+        )
+        return 2
+    target = f"{user}@{target_host}" if user else target_host
+    inner = f"python3 -m aiedbg {aiedbg_args}"
+    ssh_cmd = ["ssh", target, inner]
+    print("[lab_deploy_cli] Running:", " ".join(ssh_cmd), flush=True)
+    r2 = subprocess.run(ssh_cmd)
+    return r2.returncode
+
+
 def main() -> int:
     repo = _repo_root()
     attach = repo / "clients" / "aie_debug_attach.py"
@@ -92,7 +231,17 @@ def main() -> int:
         description=_ARGPARSE_DESCRIPTION,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    p.add_argument("--farm-host", required=True, help="Farm host (e.g. muscaria18)")
+    p.add_argument(
+        "--farm-host",
+        default="",
+        metavar="HOST",
+        help="Farm host for SSH/TCP verification (optional; resolved from --board via cluster-ping if omitted)",
+    )
+    p.add_argument(
+        "--board-type",
+        default="vek280",
+        help="Board type for cluster-ping when resolving farm host (default: vek280)",
+    )
     p.add_argument(
         "--board",
         default="",
@@ -139,91 +288,7 @@ def main() -> int:
         help="Probe TCP :5555 via the farm; no XSDB attach or ELF load.",
     )
     args = p.parse_args()
-
-    if not args.check_only and not args.board.strip():
-        print(
-            "lab_deploy_cli: --board is required unless using --check-only.",
-            file=sys.stderr,
-        )
-        return 2
-
-    if (args.boot_bin is None) != (args.customer_elf is None):
-        print(
-            "lab_deploy_cli: --boot-bin and --customer-elf must be given together.",
-            file=sys.stderr,
-        )
-        return 2
-
-    if args.check_only and (args.boot_bin is not None or args.customer_elf is not None):
-        print(
-            "lab_deploy_cli: --check-only cannot be combined with --boot-bin / --customer-elf.",
-            file=sys.stderr,
-        )
-        return 2
-
-    if args.check_only and args.then_cli:
-        print("lab_deploy_cli: --check-only cannot be combined with --then-cli.", file=sys.stderr)
-        return 2
-
-    cmd = [sys.executable, str(attach), "--farm-host", args.farm_host]
-
-    if args.check_only:
-        cmd.append("--check-only")
-        if args.board.strip():
-            cmd.extend(["--board", args.board.strip()])
-        cmd.extend(["--board-ip", args.board_ip])
-    else:
-        try:
-            elf = Path(args.elf) if args.elf else _default_elf(repo)
-        except FileNotFoundError as e:
-            print(f"lab_deploy_cli: {e}", file=sys.stderr)
-            return 2
-        cmd.extend(
-            [
-                "--elf",
-                str(elf.resolve()),
-                "--board",
-                args.board.strip(),
-            ]
-        )
-        if args.boot_bin is not None:
-            cmd.extend(
-                [
-                    "--boot-bin",
-                    str(Path(args.boot_bin).expanduser().resolve()),
-                    "--customer-elf",
-                    str(Path(args.customer_elf).expanduser().resolve()),
-                ]
-            )
-        cmd.extend(["--board-ip", args.board_ip])
-
-    print("[lab_deploy_cli] Running:", " ".join(cmd), flush=True)
-    r = subprocess.run(cmd, cwd=str(repo))
-    if r.returncode != 0:
-        return r.returncode
-
-    if not args.then_cli:
-        print(
-            "\n[lab_deploy_cli] Attach finished. Run the next commands on the farm "
-            f"(ssh to {args.farm_host}), not necessarily on this machine — the board IP may "
-            "only be reachable from the farm:\n"
-            f"  python3 ~/resnet_binary_client.py {args.board_ip} --info\n"
-            f"  python3 -m aiedbg scan cores --host {args.board_ip}",
-            flush=True,
-        )
-        return 0
-
-    aiedbg_args = args.aiedbg_args
-    if not aiedbg_args:
-        aiedbg_args = f"scan cores --host {args.board_ip}"
-
-    user = args.ssh_user
-    target = f"{user}@{args.farm_host}" if user else args.farm_host
-    inner = f"python3 -m aiedbg {aiedbg_args}"
-    ssh_cmd = ["ssh", target, inner]
-    print("[lab_deploy_cli] Running:", " ".join(ssh_cmd), flush=True)
-    r2 = subprocess.run(ssh_cmd)
-    return r2.returncode
+    return run_deploy(args)
 
 
 if __name__ == "__main__":

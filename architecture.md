@@ -2,7 +2,7 @@
 
 **What this is:** Host-side tooling for **AMD AIE** on Versal: a **GDB-like** CLI that reads/writes AIE state over **TCP** to a **baremetal debug server** on the APU (lwIP, **port 5555**, opcodes in [`example/resnet_debug_adapter/src/binary_protocol.h`](example/resnet_debug_adapter/src/binary_protocol.h)).
 
-**Companion:** step-by-step commands in [`README.md`](README.md); building **ELF / BOOT** in [`buildfromsrc.md`](buildfromsrc.md); **AI agent** farm + **`aiedbg --json`** checklist in [`example/resnet_debug_adapter/TCP_WITH_AI_AGENT.md`](example/resnet_debug_adapter/TCP_WITH_AI_AGENT.md).
+**Companion:** **full** farm deploy in [`README.md`](README.md); build **ELF / BOOT** and **customer-only** farm boot in [`buildfromsrc.md`](buildfromsrc.md); **AI agent** farm + **`aiedbg --json`** checklist in [`example/resnet_debug_adapter/TCP_WITH_AI_AGENT.md`](example/resnet_debug_adapter/TCP_WITH_AI_AGENT.md).
 
 ---
 
@@ -12,10 +12,12 @@ You do **two different things** in order:
 
 | Phase | Mechanism | Purpose |
 |--------|-----------|---------|
-| **Deploy** | **`aiedbg-deploy`** → systest + **XSDB / JTAG** | Power board, program **BOOT.BIN**, run **customer ELF on A72 #0**, load **debug-server ELF on A72 #1** (lab dual-APU layout). |
+| **Deploy** | **`aiedbg-deploy`** → systest + **XSDB / JTAG** | **Full:** BOOT + customer + debug-server load, **:5555** check (**`lab_deploy_cli`** → **`aie_debug_attach.py`**). **Customer-only:** **`deploy_customer_lab.py`** (no server ELF). **`--farm-host`** optional (**cluster-ping** from **`--board`**). See **Customer-only COM0** below. |
 | **Run** | **`python3 -m aiedbg`** or **`resnet_binary_client.py`** | **TCP :5555** to the board’s **IPv4** from a host that reaches it (often **farm** after `ssh`). Register and tile memory I/O — **not** JTAG. |
 
 **Rule of thumb:** **JTAG** = load and control cores; **Ethernet :5555** = what you use for day-to-day debugging.
+
+**Customer-only COM0:** Only **`aiedbg-deploy --customer-only`** passes **`AIEDBG_COM0_HOST`** / **`--com0-farm-host`**, **`--com0-seconds`**, **`--com0-live`** into **`deploy_customer_lab.py`**. Default: UART is buffered in parallel, then **XSDB + COM0** print in one block after the wait; **`--com0-live`** streams UART during the wait. **Full** **`aiedbg-deploy`** does not wire those flags — use a **second terminal** (**`systest-client`** → **`connect com0`**) or **`aie_debug_attach.py --com0-live`** when driving attach directly.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
@@ -52,9 +54,10 @@ You do **two different things** in order:
 
 | Piece | Role |
 |--------|------|
-| **`aiedbg-deploy`** | Entry in [`aiedbg/deploy.py`](aiedbg/deploy.py); forwards args to **`scripts/lab_deploy_cli.py`**. |
-| **`lab_deploy_cli.py`** | Finds debug-server **`--elf`** (clone with **`release/`** or **`example/resnet_debug_adapter/`**); passes **`--boot-bin`**, **`--customer-elf`**, etc. |
-| **`clients/aie_debug_attach.py`** | Systest + XSDB: program board, optional **:5555** verify, copies **`resnet_binary_client.py`** to **`~/`** on the farm. |
+| **`aiedbg-deploy`** | [`aiedbg/unified_deploy.py`](aiedbg/unified_deploy.py) — **`--board`**, **`--boot-bin`**, **`--customer-elf`**. **Default** → **`scripts/lab_deploy_cli.py`** → subprocess **`clients/aie_debug_attach.py`** (full load + **:5555** check). **`--customer-only`** → in-process **`scripts/deploy_customer_lab.py`** (BOOT + customer only; optional parallel COM0). |
+| **`lab_deploy_cli.py`** | Resolves default debug-server **`--elf`** from **`release/`** or **`example/resnet_debug_adapter/`**; builds **`aie_debug_attach.py`** argv (**`--boot-bin`**, **`--customer-elf`**, **`--board-ip`**, …). |
+| **`scripts/deploy_customer_lab.py`** | **Customer-only** XSDB sequence; buffers XSDB steps; optional **SSH → systest-client → `connect com0`** thread; default **deferred** XSDB+COM0 transcript after **`--com0-seconds`** ( **`--com0-live`** for streaming). |
+| **`clients/aie_debug_attach.py`** | **Full** deploy: systest + XSDB load path; optional **`--com0-live`** starts a filtered COM0 monitor after attach (**`--help`**). Copies **`resnet_binary_client.py`** to **`~/`** on the farm when used. |
 
 Wheel ships Python + scripts; **`release/*.elf`** usually **not** in the wheel — deploy from a clone with **`release/`** or pass **`--elf`**.
 
@@ -67,12 +70,13 @@ Order of operations and what each step does for the **architecture** (JTAG bring
 | Step | You follow (docs) | What happens architecturally |
 |------|-------------------|------------------------------|
 | **1** | [`README.md`](README.md) — **Install** (`pip install --user ".[attach]"`) | **Host only:** `aiedbg`, `aiedbg-deploy`, Python packages. No board, no lwIP. |
-| **2a** | [`README.md`](README.md) — **Prebuilt** or [`buildfromsrc.md`](buildfromsrc.md) **§1** | You obtain **`resnet_debug_server_dual_apu.elf`**. Built from **[`example/resnet_debug_adapter/`](example/resnet_debug_adapter)** (see **On-board firmware** below): **[`main.c`](example/resnet_debug_adapter/main.c)** (**`lwip_init`**, **`xemac_add`**, static IPv4 default **10.10.70.10**), **[`src/debug_server.c`](example/resnet_debug_adapter/src/debug_server.c)** (**`tcp_listen`** **5555**), plus shared **[`example/aie_lwip_debug_server/src/`](example/aie_lwip_debug_server/src)** (**XAie** + **`handle_*`**). Runs only after **`dow`** on **A72 #1**. |
-| **2b** | [`buildfromsrc.md`](buildfromsrc.md) **§2** (full lab only) | You build **`testkernel.BIN`** + **`main.elf`** (**aiebaremetal** `tutorial/deploydemo`). After deploy, these run on **A72 #0** as the customer application domain. |
-| **3** | [`README.md`](README.md) — **Deploy** (`aiedbg-deploy` …) | **`aie_debug_attach.py`**: systest + **XSDB / JTAG** — program **BOOT.BIN**, **`dow`** customer on **A72 #0**, **`dow`** server ELF on **A72 #1**, continue. **On A72 #1** the server **`main()`** runs: GEM + **lwIP** + **listener on :5555**. **`--board-ip`** (or **`AIEDBG_BOARD_IP`**, default **10.10.70.10**) is used on the **host** for post-deploy **ping / TCP / `--info`** checks and printed examples; it **does not** configure the NIC (must match the IP the firmware actually uses, e.g. static IP in **`main.c`**). |
-| **4** | [`README.md`](README.md) — **Run** | **`aiedbg`** / **`resnet_binary_client.py`** act as **TCP clients** to **`board_ip:5555`** from a machine that routes to the board (often the **farm**). This step **only opens connections** to an **already-listening** lwIP stack on the board — it does not initialize Ethernet. |
+| **2a** | [`README.md`](README.md) — **Prebuilt** or [`buildfromsrc.md`](buildfromsrc.md) **section 1** | You obtain **`resnet_debug_server_dual_apu.elf`**. Built from **[`example/resnet_debug_adapter/`](example/resnet_debug_adapter)** (see **On-board firmware** below): **[`main.c`](example/resnet_debug_adapter/main.c)** (**`lwip_init`**, **`xemac_add`**, static IPv4 default **10.10.70.10**), **[`src/debug_server.c`](example/resnet_debug_adapter/src/debug_server.c)** (**`tcp_listen`** **5555**), plus shared **[`example/aie_lwip_debug_server/src/`](example/aie_lwip_debug_server/src)** (**XAie** + **`handle_*`**). Runs only after **`dow`** on **A72 #1**. |
+| **2b** | [`buildfromsrc.md`](buildfromsrc.md) **section 2** or **section 3** | **Section 2:** **`tutorial/deploydemo`** → **`dependency/testkernel.BIN`** + **`main.elf`**. **Section 3:** **`example/testkernel`** → **`build/Vek280BOOT.BIN`** + **`vek280.elf`**. These are the **customer** images loaded on **A72 #0** (plus BOOT via **`device program`**). |
+| **2c** | [`buildfromsrc.md`](buildfromsrc.md) — **customer-only** (optional) | **`aiedbg-deploy --customer-only`** runs **`deploy_customer_lab.py`**: same XSDB **BOOT + customer** path as the deploydemo manual two-console flow in **section 2**, no server ELF. Use for UART-only bring-up or before a **full** deploy. |
+| **3** | [`README.md`](README.md) — **Deploy** (`aiedbg-deploy` …, no **`--customer-only`**) | **`aie_debug_attach.py`**: systest + **XSDB** — **`device program`** BOOT, **`dow`** customer on **A72 #0**, **`dow`** server ELF on **A72 #1**, **`con`**. **On A72 #1** the server **`main()`** runs: GEM + **lwIP** + **TCP :5555**. **`--board-ip`** / **`AIEDBG_BOARD_IP`** (default **10.10.70.10**) is **host-side** for ping/TCP checks only; it does **not** configure the NIC. |
+| **4** | [`README.md`](README.md) — **Run** | **`aiedbg`** / **`resnet_binary_client.py`** as **TCP clients** to **`board_ip:5555`**. Requires the debug server already listening (after step **3**). |
 
-**Summary:** **§1–2** produce **binaries**; **§3** loads them via **JTAG** and starts **lwIP + TCP server** on the APU; **§4** is **remote TCP** from the host into that server.
+**Summary:** **buildfromsrc** sections **1** (server ELF) and **2–3** (customer BOOT/ELF) produce the **binaries**; **2c** (optional customer-only) or **3** (full XSDB deploy) loads via **JTAG**; **4** is **TCP** into the server on **A72 #1** after a **full** deploy.
 
 ---
 
@@ -138,12 +142,14 @@ python3 -m aiedbg --json scan cores --host BOARD_IP
 
 ```
 aiedbg/
-├── aiedbg/           __main__.py, baremetal.py, tile_map.py, core_status.py, deploy.py
-├── scripts/lab_deploy_cli.py
-├── clients/          aie_debug_attach.py, resnet_binary_client.py
-├── release/          prebuilt server ELF(s)
+├── aiedbg/              __main__.py, baremetal.py, tile_map.py, core_status.py, unified_deploy.py
+├── scripts/
+│   ├── lab_deploy_cli.py       # full deploy driver → aie_debug_attach.py
+│   └── deploy_customer_lab.py # customer-only + optional COM0
+├── clients/             aie_debug_attach.py, resnet_binary_client.py
+├── release/             prebuilt server ELF(s) (not always in pip wheel — use clone)
 └── example/
-    ├── resnet_debug_adapter/   main.c, TCP_WITH_AI_AGENT.md (AI agent checklist), src/, Makefile, build.sh
+    ├── resnet_debug_adapter/   main.c, TCP_WITH_AI_AGENT.md, src/, Makefile, build.sh
     └── aie_lwip_debug_server/src/   aie_debug_handler.*, xaie_integration.* (linked by Makefile above)
 ```
 
@@ -179,7 +185,7 @@ Authoritative: **`tile list`** / server **`--info`** on your running image.
 
 ## Future architecture (directional)
 
-*Not implemented today; layout and names may change.* See [`README.full.md`](README.full.md) (*Future Implementation*).
+*Not implemented today; layout and names may change.* Optional local brainstorm files may live under **`docs/plans/`** (that path is **gitignored**).
 
 **Goals:** formal **backend** abstraction; **knowledge layer** (locks, DMA, stream switch, core PC/SP, stacks, ELF/DWARF); **interactive** tile-scoped CLI; optional **MCP**; **xsdb** / **QEMU agent**-style transports **alongside** today’s **baremetal TCP**.
 
@@ -243,7 +249,7 @@ User: "locks" at tile(0,3) prompt
 ```
 aiedbg/
 ├── aiedbg/
-│   ├── cli.py                   # interactive CLI (e.g. prompt_toolkit)
+│   ├── __main__.py              # `aiedbg` / `python -m aiedbg` (tile / scan / reg / mem)
 │   ├── knowledge/
 │   │   ├── tile_map.py
 │   │   ├── lock_decoder.py
@@ -264,4 +270,4 @@ aiedbg/
 
 **Lab:** VEK280-class boards; farm hosts (e.g. muscaria17/18); board IPs often **`10.10.70.x`**. **Timeouts:** scaled for large **`scan cores`**.
 
-**Last updated:** 2026-04-09
+**Last updated:** 2026-04-15

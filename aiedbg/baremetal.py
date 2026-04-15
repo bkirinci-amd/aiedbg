@@ -1,4 +1,14 @@
-"""Baremetal binary RPC client — must match example/resnet_debug_adapter/src/binary_protocol.h."""
+"""TCP client for the baremetal debug-server binary protocol (length-prefixed frames, LE).
+
+Purpose: Encode/decode opcodes 0x01–0x04 (device info, tile reg R/W, tile mem read) against
+BOARD_IP:5555. Shared by ``python3 -m aiedbg`` and importable from tests/tools.
+
+Usage: ``get_device_info``, ``read_reg``, ``write_reg``, ``read_mem``, MMIO helpers — see
+``aiedbg/__main__.py`` for CLI wiring.
+
+Contract: Must stay aligned with ``example/resnet_debug_adapter/src/binary_protocol.h`` and
+``debug_server.c`` on the board.
+"""
 
 from __future__ import annotations
 

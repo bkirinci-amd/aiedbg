@@ -30,7 +30,7 @@ Little-endian, length-prefixed frames. **Request header:** **`uint32_t` length**
 
 CLI Commands (implemented, must test)
 - **`--tile-list`** — sends **`0x01`** (`GET_DEVICE_INFO`) once; the host enumerates `(col, row)` and labels **shim / memtile / AIE** from row rules plus rows/cols from the response.
-- **`--scan-cores`** — sends **`0x01`** first (same connection), then one **`0x02`** (`READ_REG`) **per AIE tile** at core status **`0x32004`**; the host decodes each 32-bit value (see §6.2).
+- **`--scan-cores`** — sends **`0x01`** first (same connection), then one **`0x02`** (`READ_REG`) **per AIE tile** at core status **`0x32004`**; the host decodes each 32-bit value (see section 6.2).
 
 **C:** `example/resnet_debug_adapter/src/binary_protocol.h`, `debug_server.c` · **Python:** `clients/resnet_binary_client.py` 
 

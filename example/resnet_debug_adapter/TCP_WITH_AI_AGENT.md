@@ -14,7 +14,7 @@
 | **[`architecture.md`](../../architecture.md)** | **JTAG vs TCP**, lab stack, **opcode ↔ CLI** table, **`-t` vs `--json`**, end-to-end workflow. |
 | **[`docs/aie-debug-framework/aiedbg-cli-spec.md`](../../docs/aie-debug-framework/aiedbg-cli-spec.md)** | Exact **`aiedbg`** invocation rules (`--host` placement, **JSON on stdout**). |
 | **[`docs/aie-debug-framework/aiedbg-low-level-api.md`](../../docs/aie-debug-framework/aiedbg-low-level-api.md)** | Wire format v1.2 (`binary_protocol.h` semantics). |
-| **[`README.md`](README.md)** (this folder) | On-board stack, **§6** farm TCP smoke tests with **`resnet_binary_client.py`**. |
+| **[`README.md`](README.md)** (this folder) | On-board stack, **section 6** farm TCP smoke tests with **`resnet_binary_client.py`**. |
 
 **Wire vs JSON:** Traffic on **TCP :5555** is **always** the length-prefixed **binary** protocol. **`--json`** only changes **stdout** on the host (pretty-printed objects for agents/scripts); it does **not** change the board link.
 
@@ -47,7 +47,7 @@
 
 **Primary lab path:** **[`clients/aie_debug_attach.py`](../../clients/aie_debug_attach.py)** — automates **SSH → systest → XSDB**. The board should already run **customer BOOT + app** on **A72 #0** when using dual-APU load.
 
-**One-shot from your clone (see root README):** **`aiedbg-deploy`** wraps **`scripts/lab_deploy_cli.py`** — same idea (BOOT + customer + server ELF), with **post-deploy ping / TCP** checks.
+**One-shot from your clone (see root README):** **`aiedbg-deploy`** (**`--board`**, **`--boot-bin`**, **`--customer-elf`**; farm host optional) — BOOT + customer + server ELF, with **post-deploy ping / TCP** checks.
 
 **Dual-core (recommended):** load **`release/resnet_debug_server_dual_apu.elf`** on **A72 #1**; customer on **A72 #0** stays running.
 
@@ -104,7 +104,7 @@ ssh USER@FARM_HOST "python3 ~/resnet_binary_client.py BOARD_IP --read-reg 0 3 0x
 ssh USER@FARM_HOST "python3 ~/resnet_binary_client.py BOARD_IP --read-mem 0 3 0x0 16"
 ```
 
-**MMIO address (human math):** `0x20000000000 + (col << 25) + (row << 20) + offset` — wire format remains **`(col, row, tile_offset)`**; see **`aiedbg/baremetal.py`** / **[low-level API §8](../../docs/aie-debug-framework/aiedbg-low-level-api.md#8-host-mmio-convenience)**.
+**MMIO address (human math):** `0x20000000000 + (col << 25) + (row << 20) + offset` — wire format remains **`(col, row, tile_offset)`**; see **`aiedbg/baremetal.py`** / **[low-level API section 8](../../docs/aie-debug-framework/aiedbg-low-level-api.md#8-host-mmio-convenience)**.
 
 **Writes (`0x03`):** **`reg write`**, **`write-mmio`**, and **`resnet_binary_client.py --write-reg`** can **hang or corrupt** a live graph. Read first, understand the register, and avoid writes unless the user explicitly asked for a known-safe poke.
 

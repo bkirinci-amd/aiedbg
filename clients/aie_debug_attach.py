@@ -1,50 +1,17 @@
 #!/usr/bin/env python3
-"""AIE Debug Attach — deploy the TCP debug server ELF on a VEK280 A72 core.
+"""Farm automation: systest + XSDB to load the baremetal TCP debug server on VEK280 APU.
 
-**Recommended workflow:** the board is already running your customer application
-(BOOT.BIN + ELF already programmed and running). In that case you pass only
-``--elf`` (debug server); the script loads it on the chosen A72 with ``dow -force``
-and does **not** need ``--boot-bin`` / ``--customer-elf``.
+Purpose:
+  - Attach-only: ``--elf`` only → ``dow`` debug server (default ``--apu-core 1``, dual-apu ELF).
+  - Full deploy: ``--boot-bin`` + ``--customer-elf`` → power/device program / customer on A72 #0,
+    then debug server on A72 #1. Copies ELFs/BOOT to ``~/`` for XSDB paths.
 
-**Optional full lab flow:** pass ``--boot-bin`` and ``--customer-elf`` together
-to power-cycle, ``device program`` the BOOT.BIN in XSDB, load the customer ELF on
-A72 #0, then attach the debug server ELF (e.g. on A72 #1). Use that when the
-board is not already booted with your app.
+Usage: Normally via ``aiedbg-deploy`` / ``scripts/lab_deploy_cli.py``. Direct:
+  ``python3 clients/aie_debug_attach.py --help``. Needs ``pexpect`` (``pip install ".[attach]"``).
+  Run on a host with ``/proj/systest/bin/systest``. ``--farm-host`` is used for SSH-based ping/TCP
+  verification to the board, not for opening XSDB.
 
-Two modes:
-  - Dual-core (default --apu-core 1): loads resnet_debug_server_dual_apu.elf on A72 #1
-    alongside the running customer app. Customer app is not disturbed.
-  - Single-core (--apu-core 0): replaces customer app on A72 #0.
-    AIE tile state (core status, locks, DMA, memory) usually persists.
-
-Flow:
-  1. Connects via systest + XSDB and prints target / core status.
-  2. Checks which A72 cores are Running / idle.
-  3. Loads the debug-server ELF on the chosen core with ``dow -force``.
-  4. Verifies TCP :5555 via the farm host so a host/agent can use
-     ``resnet_binary_client.py`` for remote AIE register access.
-
-Usage:
-  # Dual-core (default core): debug server on A72 #1, customer on #0 untouched:
-  python3 aie_debug_attach.py \\
-      --elf release/resnet_debug_server_dual_apu.elf \\
-      --farm-host muscaria17 --board vek280-3
-
-  # Single-core: replace customer on A72 #0:
-  python3 aie_debug_attach.py \\
-      --elf path/to/resnet_debug_server.elf \\
-      --farm-host muscaria17 --board vek280-3 --apu-core 0
-
-  # Quick check: is the debug server already responding on TCP?
-  python3 aie_debug_attach.py --check-only --farm-host muscaria17
-
-  # After attach, from farm host:
-  ssh user@muscaria17 "python3 ~/resnet_binary_client.py 10.10.70.10 --read 0x20000332004"
-
-Build the ELF in the aiebaremetal tree: ``cd example/resnet_debug_adapter && ./build.sh 2 --dual-apu`` (see aiedbg ``buildfromsrc.md`` §1).
-
-Prerequisites:
-  - pexpect: pip install pexpect
+See: README.md (Deploy, Run), buildfromsrc.md (server ELF), docs/aie-debug-framework/aiedbg-cli-spec.md.
 """
 
 import subprocess
@@ -1388,12 +1355,22 @@ def print_deployment_summary(result):
     print(f"\n{'=' * 60}")
     if result['success']:
         tc = result.get('target_core')
+        preserved = result.get('customer_preserved')
         if tc is not None:
-            print(f"PASS: Debug server deployed on A72 #{tc}")
+            if preserved:
+                print(
+                    f"Deployment finished: debug server on A72 #{tc}; "
+                    "customer on A72 #0 unchanged."
+                )
+            else:
+                print(
+                    f"Deployment finished: debug server on A72 #{tc} "
+                    "(this core's prior image was replaced)."
+                )
         else:
-            print("PASS: Debug server deployed")
+            print("Deployment finished: debug server load and verification succeeded.")
     else:
-        print("FAIL: Debug server deployment failed")
+        print("Deployment did not complete successfully.")
         print(f"  Error: {result.get('error', 'Unknown error')}")
         if result.get('verification', {}).get('failure_layer'):
             print(f"  Failed at: {result['verification']['failure_layer']} verification layer")
@@ -1518,6 +1495,10 @@ def main():
         if found:
             farm_host = found
             print(f"[Discovery] {boardname} -> {farm_host}")
+
+    # So create_deployment_config / TCP verification see the resolved host (not only local var).
+    if farm_host:
+        args.farm_host = farm_host
 
     # ── Validate ELF + copy to ~/ for dow on farm host (shared NFS home) ─
     elf_local = os.path.abspath(os.path.expanduser(args.elf))
@@ -1717,7 +1698,17 @@ def main():
             print(f"[WARN] Could not start com0 monitor (run from a host with systest-client?): {e}")
 
     # ── Step 5: ELF attach + verification orchestrator ───────────────
-    print(f"\n[Step 5] Replacing customer app with debug server...")
+    deploy_core = int(args.apu_core) if args.apu_core is not None else DEFAULT_APU_CORE
+    if deploy_core == 0:
+        print(
+            "\n[Step 5] Loading debug server on A72 #0 "
+            "(replaces the image already running on that core)..."
+        )
+    else:
+        print(
+            f"\n[Step 5] Loading debug server on A72 #{deploy_core}; "
+            "customer on A72 #0 unchanged..."
+        )
     config = create_deployment_config(args, targets_output, child, elf_xsdb_path=elf_xsdb_path)
     result = deploy_debug_server(config)
 
