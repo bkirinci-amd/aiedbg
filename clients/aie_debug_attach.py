@@ -201,6 +201,42 @@ def _xsdb_text(spawn, maxlen=4000):
     return ""
 
 
+def _xsdb_tail_attach(buf, max_chars=12000):
+    """Full XSDB response for last command (pexpect `before`), same style as deploy_customer_lab."""
+    if not buf:
+        return ""
+    t = buf.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if len(t) <= max_chars:
+        return t
+    return "...[truncated — open interactive xsdb on farm for full text]\n" + t[-max_chars:]
+
+
+def _append_xsdb_buf(
+    xsdb_log: list[str],
+    label: str,
+    spawn,
+    *,
+    skip_if_empty: bool = False,
+) -> None:
+    text = _xsdb_tail_attach(getattr(spawn, "before", None))
+    if not text.strip():
+        if skip_if_empty:
+            return
+        text = "(no text captured before next xsdb% prompt — same as typing the command by hand)"
+    xsdb_log.append(f"\n=== XSDB: {label} ===\n{text}\n=== end {label} ===\n")
+
+
+def _flush_xsdb_buf(xsdb_log: list[str], *, subtitle: str) -> None:
+    print("\n" + "=" * 72, flush=True)
+    print(f"XSDB verbatim — {subtitle}", flush=True)
+    print("=" * 72, flush=True)
+    if xsdb_log:
+        sys.stdout.write("".join(xsdb_log))
+    else:
+        print("(no XSDB bodies buffered)\n", flush=True)
+    print("=" * 72 + "\n", flush=True)
+
+
 _DOW_FAILURE = re.compile(
     r"Failed to download|FPD domain isolation|power-on-reset|program counter register|"
     r"No such file|cannot open|unable to open",
@@ -1591,17 +1627,24 @@ def main():
         sys.exit(1)
 
     # ── Step 2: xsdb ────────────────────────────────────────────────
+    # Buffer XSDB text (like deploy_customer_lab.py): systest/power stay streamed; XSDB
+    # conn→con is one verbatim block so output matches a manual two-console session.
+    xsdb_buf: list[str] = []
+
     print("[Step 2] Opening XSDB...")
+    child.logfile_read = None
     child.sendline("xsdb")
     idx = child.expect([r'xsdb%', r'Unrecognized', pexpect.TIMEOUT], timeout=15)
     if idx != 0:
         alt = "/everest/set_vnc_bkup/vnc/t50/es1/tools/Labtools/9999.0/bin/xsdb"
         child.sendline(alt)
         child.expect(r'xsdb%', timeout=30)
+    _append_xsdb_buf(xsdb_buf, "xsdb (initial shell)", child, skip_if_empty=True)
     time.sleep(1)
 
     # ── Step 2b: boot board + customer app (if --boot-bin provided) ──
     if boot_bin_path:
+        child.logfile_read = sys.stdout
         print("\n[Step 2b] Power cycling board...")
         child.sendline("exit")
         child.expect(board_prompt, timeout=30)
@@ -1619,12 +1662,15 @@ def main():
             child.expect(r'xsdb%', timeout=30)
         time.sleep(1)
 
+        child.logfile_read = None
         print("[Step 2b] Connecting and programming device...")
         child.sendline("conn")
         child.expect(r'xsdb%', timeout=30)
+        _append_xsdb_buf(xsdb_buf, "xsdb% conn", child, skip_if_empty=True)
 
         child.sendline("tar 11")
         child.expect(r'xsdb%', timeout=30)
+        _append_xsdb_buf(xsdb_buf, "xsdb% tar 11", child, skip_if_empty=True)
 
         print(f"[Step 2b] device program {boot_bin_path}")
         child.sendline(f"device program {boot_bin_path}")
@@ -1633,23 +1679,39 @@ def main():
             print("[ERROR] device program timed out after 120s.")
             cleanup_systest_session(child, board_prompt)
             sys.exit(1)
+        _append_xsdb_buf(xsdb_buf, "xsdb% device program …", child, skip_if_empty=True)
         time.sleep(3)
 
         print(f"[Step 2b] Loading customer app on A72 #0 (tar 6)...")
         child.sendline("tar 6")
         child.expect(r'xsdb%', timeout=30)
+        _append_xsdb_buf(xsdb_buf, "xsdb% tar 6", child, skip_if_empty=True)
         child.sendline("rst -proc")
         child.expect(r'xsdb%', timeout=30)
+        _append_xsdb_buf(xsdb_buf, "xsdb% rst -proc", child, skip_if_empty=True)
         child.sendline(f"dow -force {customer_elf_path}")
         idx = child.expect([r'xsdb%', pexpect.TIMEOUT], timeout=120)
         if idx == 1:
             print("[ERROR] dow -force customer ELF timed out.")
             cleanup_systest_session(child, board_prompt)
             sys.exit(1)
+        _append_xsdb_buf(xsdb_buf, "xsdb% dow -force …", child, skip_if_empty=True)
         child.sendline("con")
         child.expect(r'xsdb%', timeout=30)
+        _append_xsdb_buf(xsdb_buf, "xsdb% con", child, skip_if_empty=True)
         print("[Step 2b] Customer app running on A72 #0.")
         time.sleep(3)
+        _flush_xsdb_buf(
+            xsdb_buf,
+            subtitle="BOOT + customer (initial XSDB + conn through con on A72 #0)",
+        )
+    else:
+        _flush_xsdb_buf(
+            xsdb_buf,
+            subtitle="XSDB (initial shell before TCL targets query)",
+        )
+
+    child.logfile_read = sys.stdout
 
     # ── Step 3: check board state via TCL ─────────────────────────────
     print(f"\n[Step 3] Checking board state via TCL script ({tcl_path})...")

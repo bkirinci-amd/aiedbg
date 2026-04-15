@@ -464,13 +464,6 @@ def main() -> int:
         )
 
     board_prompt = rf"\[{re.escape(boardname)}\]\s*Systest[#>]"
-    print(
-        f"\n[Customer deploy] board={boardname} — XSDB is buffered during load. "
-        "With COM0: UART is captured in parallel after `con` for --com0-seconds; XSDB + COM0 print "
-        "together when that wait finishes (use --com0-live to stream UART during the wait). "
-        "Without COM0: XSDB prints once at the end.\n",
-        flush=True,
-    )
     print(f"[Step 1] Connecting to systest {boardname}...")
     child = pexpect.spawn(f"{SYSTEST_BIN} {boardname}", encoding="utf-8", timeout=SYSTEST_TIMEOUT)
     child.logfile_read = sys.stdout

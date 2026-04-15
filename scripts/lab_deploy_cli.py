@@ -187,16 +187,6 @@ def run_deploy(args: argparse.Namespace) -> int:
         return r.returncode
 
     if not args.then_cli:
-        farm_for_hint = farm_host or _lookup_farm_host(repo, args.board.strip(), args.board_type)
-        hint_host = farm_for_hint or "<ssh-to-farm-resolved-from-board>"
-        print(
-            "\n[lab_deploy_cli] Attach finished. Run the next commands on the farm "
-            f"(ssh to {hint_host}), not necessarily on this machine — the board IP may "
-            "only be reachable from the farm:\n"
-            f"  python3 ~/resnet_binary_client.py {args.board_ip} --info\n"
-            f"  python3 -m aiedbg scan cores --host {args.board_ip}",
-            flush=True,
-        )
         return 0
 
     aiedbg_args = args.aiedbg_args

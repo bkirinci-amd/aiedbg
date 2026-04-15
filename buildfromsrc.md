@@ -21,7 +21,7 @@ cd example/resnet_debug_adapter
 
 ## 2. Example application: testkernel (VEK280)
 
-This is the **working** testkernel path from [README.md — Setup Example Application (working testkernel example)](README.md#setup-example-application-working-testkernel-example): build and deploy with no source changes. For the stuck-app hang lab after this works, see [section 3](#3-walkthrough-stuck-app-testkernel-hang-lab).
+This is the **working** testkernel path, build and deploy with no source changes.
 
 ### 2.1 Build
 
@@ -48,11 +48,12 @@ aiedbg-deploy --customer-only --board vek280-4 \
   --com0-seconds 25
 ```
 
-**Expected outcome:** The script finishes without its XSDB failure markers
+**Expected outcome:** The script finishes without any XSDB failure markers
 
 ### 2.3 Manual two-console check (optional)
 
-Assume board `vek280-4` and APU target **6**; adjust `tar` indices to your `targets`.
+If you would like to deploy to the board manually, follow steps below:
+Assume board `vek280-4` and APU target **6**:
 
 **Systest host**
 
@@ -114,7 +115,6 @@ Use the same **customer-only** flow as in [section 2.2](#22-deploy-application-t
 **Expected outcome:** The ELF runs but the graph never starts because `gr.run(1)` is commented out; `gr.wait()` may hang after `con`. COM0 may show little forward progress or stall where the graph would have started.
 
 ### 3.4 Next Steps: Go to [README.md — Example: testkernel hang lab](README.md#example-testkernel-hang-lab) for full `aiedbg-deploy` and using ai agent to investigate issue
-
 
 ---
 

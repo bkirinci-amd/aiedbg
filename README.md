@@ -32,7 +32,7 @@ aiedbg-deploy --help
 ## Setup Example Application (working testkernel example)
 
 Go to: [buildfromsrc.md — section 2](buildfromsrc.md#2-example-application-testkernel-vek280) for build and deploy steps.
----
+
 
 ## Deploy debugger (working testkernel example)
 
@@ -40,15 +40,14 @@ Run from your **aiedbg** clone. Replace `muscaria18`, `vek280-4`, and paths with
 
 ### Full deploy
 
-Typical layout: BOOT + customer on A72 #0, TCP debug server on A72 #1. Paths below follow `example/testkernel` (see [buildfromsrc.md](buildfromsrc.md)).
+Typical layout: BOOT + customer on A72 #0, TCP debug server on A72 #1. Paths below follow `example/testkernel` (see [buildfromsrc.md](buildfromsrc.md)). After BOOT + customer, the log includes a single **XSDB verbatim** block (same style as `aiedbg-deploy --customer-only`).
 
 ```bash
 cd /path/to/aiedbg
 aiedbg-deploy --board vek280-4 \
-  --boot-bin /path/to/aiebaremetal/example/testkernel/build/Vek280BOOT.BIN \
-  --customer-elf /path/to/aiebaremetal/example/testkernel/vek280.elf
+  --boot-bin ~/Vek280BOOT.BIN \
+  --customer-elf ~/vek280.elf
 ```
-
 ---
 
 ## Run
@@ -98,8 +97,8 @@ Go to: [buildfromsrc.md — section 3](buildfromsrc.md#3-walkthrough-stuck-app-t
 ```bash
 cd /path/to/aiedbg
 aiedbg-deploy --board vek280-4 \
-  --boot-bin /path/to/aiebaremetal/example/testkernel/build/Vek280BOOT.BIN \
-  --customer-elf /path/to/aiebaremetal/example/testkernel/vek280.elf
+  --boot-bin ~/Vek280BOOT.BIN \
+  --customer-elf ~/vek280.elf
 ```
 
 ## Expect: 
