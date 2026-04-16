@@ -51,7 +51,7 @@ aiedbg-deploy --customer-only --board vek280-4 \
 **Expected outcome:** The script finishes without any XSDB failure markers and you see "Test Passed"
 
 
-### 2.4 Next steps: [README.md — Deploy debugger](README.md#deploy-debugger) and [Run](README.md#run) to deploy aiedbg and show cli functionality.
+### 2.4 Next steps: [README.md — Full deploy (example/testkernel with gr.run(1) commented out)](README.md#readme-full-deploy-hang-lab-testkernel) and [Run](README.md#run) to run the hang-lab full deploy on the board and try the CLI.
 
 ---
 
@@ -77,11 +77,10 @@ cp /path/to/aiebaremetal/example/testkernel/build/Vek280BOOT.BIN ~/
 
 ### 3.3 Deploy application to board
 
-Use the same **customer-only** flow as in [section 2.2](#22-deploy-application-to-board). XSDB is often quiet after `con`; use parallel or manual COM0 (same flags as section 2.2, or the two-console sequence in section 2.3) to see UART.
-
+Use the same **customer-only** flow as in [section 2.2](#22-deploy-application-to-board). 
 **Expected outcome:** The ELF runs but the graph never starts because `gr.run(1)` is commented out, no "Test passed message" as `gr.wait()` may hang after `con`. COM0 may show little forward progress or stall where the graph should have started.
 
-### 3.4 Next Steps: Go to [README.md — Example: testkernel hang lab](README.md#example-testkernel-hang-lab) to use ai agent with aiedbg deploy to investigate issue
+### 3.4 Next steps: Go to [README.md — Full deploy (hang lab)](README.md#readme-full-deploy-hang-lab-testkernel), then [Debugging with AI agents](README.md#debugging-with-ai-agents), to deploy and investigate with the AI agent.
 
 ---
 
