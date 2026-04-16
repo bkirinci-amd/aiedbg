@@ -1,6 +1,6 @@
 # aiedbg
 
-**aiedbg** is host-side Python tooling for AMD AIE (AI Engine) hardware on Versal. A baremetal TCP **:5555** debug server on the board (typical layout: customer app on A72 core #0, server on A72 core #1) and the `aiedbg` CLI you run from a farm host to inspect tiles, core status, and registers.
+**aiedbg** is host-side Python tooling for AMD AIE (AI Engine) hardware on Versal. A baremetal TCP **:5555** debug server on the board and the `aiedbg` CLI you run from a farm host to inspect tiles, core status, and registers.
 
 It helps debug lock stalls, DMA hangs, stream switch misconfigurations, and core faults through a host command interface: deterministic register I/O and hardware state decoding, for humans and agents.
 
@@ -40,7 +40,7 @@ Run from your **aiedbg** clone. Replace `muscaria18`, `vek280-4`, and paths with
 
 ### Full deploy
 
-Typical layout: BOOT + customer on A72 #0, TCP debug server on A72 #1. Paths below follow `example/testkernel` (see [buildfromsrc.md](buildfromsrc.md)). After BOOT + customer, the log includes a single **XSDB verbatim** block (same style as `aiedbg-deploy --customer-only`).
+Typical layout: BOOT + customer on A72 #0, TCP debug server on A72 #1. .
 
 ```bash
 cd /path/to/aiedbg
