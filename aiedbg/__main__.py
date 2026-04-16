@@ -1,4 +1,16 @@
-"""python3 -m aiedbg — see docs/aie-debug-framework/aiedbg-cli-spec.md."""
+"""Host TCP CLI for the baremetal AIE debug server (lwIP :5555).
+
+Purpose: After the board runs ``resnet_debug_server_dual_apu.elf`` on an APU core, this module
+implements ``aiedbg`` / ``python3 -m aiedbg`` — tile list, scan cores, reg/mem read-write over
+the binary protocol (see ``aiedbg/baremetal.py`` and ``binary_protocol.h``).
+
+Usage: ``aiedbg [--json] [-t baremetal://HOST[:PORT]] {tile,scan,reg,mem} ...``
+       Or ``--host`` on each subcommand (placement rules in docs).
+
+Farm XSDB / BOOT / ELF load is *not* here — use ``aiedbg-deploy`` (README.md); customer-only boot: ``aiedbg-deploy --customer-only`` in **buildfromsrc.md** section 2. Optional parallel COM0 (``--com0-*`` / ``AIEDBG_COM0_HOST``) applies to full deploy and customer-only.
+
+Spec: docs/aie-debug-framework/aiedbg-cli-spec.md
+"""
 
 from __future__ import annotations
 
@@ -27,6 +39,11 @@ from aiedbg.core_status import (
 from aiedbg.tile_map import enumerate_tiles
 
 _KIND_LABEL = {"shim": "Shim", "memtile": "MemTile", "aie": "AIE", "unknown": "Unknown"}
+
+
+def _json_print(obj: object) -> None:
+    """Pretty-print JSON for --json (consistent with tile list / scan cores)."""
+    print(json.dumps(obj, indent=2))
 
 
 def _int0(s: str) -> int:
@@ -61,7 +78,7 @@ def _cmd_tile_list(info: DeviceInfo, tiles: list[dict], *, as_json: bool) -> Non
             },
             "tiles": [{"col": t["col"], "row": t["row"], "kind": t["kind"]} for t in tiles],
         }
-        print(json.dumps(obj, indent=2))
+        _json_print(obj)
     else:
         print(
             f"device: rows={info.num_rows} cols={info.num_cols} backend={info.backend_id}"
@@ -95,12 +112,7 @@ def _cmd_scan_cores(
             entry["flags"] = flags_from_core_status(reg)
         cores.append(entry)
     if as_json:
-        print(
-            json.dumps(
-                {"command": "scan cores", "cores": cores},
-                indent=2,
-            )
-        )
+        _json_print({"command": "scan cores", "cores": cores})
     else:
         print(f"aie_cores={len(cores)} (core status @ tile offset 0x{CORE_STATUS_OFFSET:X})")
         for c in cores:
@@ -111,7 +123,14 @@ def _cmd_scan_cores(
 
 
 def main() -> int:
-    root = argparse.ArgumentParser(prog="aiedbg", description="AIEdbg — baremetal AIE debug CLI")
+    root = argparse.ArgumentParser(
+        prog="aiedbg",
+        description="TCP client for the baremetal AIE debug server (:5555): tile list, core scan, reg/mem.",
+        epilog="Farm XSDB: aiedbg-deploy (--board, --boot-bin, --customer-elf); "
+        "customer-only: --customer-only (buildfromsrc.md §2). "
+        "Optional parallel COM0: --com0-farm-host / AIEDBG_COM0_HOST, --com0-seconds, --com0-live (full + customer-only).",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     root.add_argument(
         "--json",
         action="store_true",
@@ -135,6 +154,9 @@ def main() -> int:
     p_sc.add_argument("scan_action", choices=["cores"])
 
     p_reg = sub.add_parser("reg", help="32-bit tile register read/write (binary protocol)")
+    # --host/--port must appear on `reg` before the sub-action, e.g.
+    #   aiedbg reg --host IP read COL ROW ADDR
+    # (not after `read …` — nested argparse does not attach parent flags there.)
     _add_host_port(p_reg)
     reg_sub = p_reg.add_subparsers(dest="reg_action", required=True)
     pr = reg_sub.add_parser("read", help="tile-relative address (see binary_protocol.h)")
@@ -187,17 +209,16 @@ def main() -> int:
             if args.reg_action == "read":
                 v = read_reg(host, port, args.col, args.row, args.addr)
                 if args.json:
-                    print(
-                        json.dumps(
-                            {
-                                "cmd": "reg_read",
-                                "col": args.col,
-                                "row": args.row,
-                                "addr": args.addr,
-                                "value": v,
-                            },
-                            separators=(",", ":"),
-                        )
+                    _json_print(
+                        {
+                            "command": "reg read",
+                            "col": args.col,
+                            "row": args.row,
+                            "addr": args.addr,
+                            "addr_hex": f"0x{args.addr:X}",
+                            "value": v,
+                            "value_hex": f"0x{v:08X}",
+                        }
                     )
                 else:
                     print(f"0x{v:08x}")
@@ -205,15 +226,14 @@ def main() -> int:
             if args.reg_action == "read-mmio":
                 v = read_reg_mmio(host, port, args.mmio_addr)
                 if args.json:
-                    print(
-                        json.dumps(
-                            {
-                                "cmd": "reg_read_mmio",
-                                "mmio": args.mmio_addr,
-                                "value": v,
-                            },
-                            separators=(",", ":"),
-                        )
+                    _json_print(
+                        {
+                            "command": "reg read-mmio",
+                            "mmio": args.mmio_addr,
+                            "mmio_hex": f"0x{args.mmio_addr:X}",
+                            "value": v,
+                            "value_hex": f"0x{v:08X}",
+                        }
                     )
                 else:
                     print(f"0x{v:08x}")
@@ -221,18 +241,18 @@ def main() -> int:
             if args.reg_action == "write":
                 v = write_reg(host, port, args.col, args.row, args.addr, args.value)
                 if args.json:
-                    print(
-                        json.dumps(
-                            {
-                                "cmd": "reg_write",
-                                "col": args.col,
-                                "row": args.row,
-                                "addr": args.addr,
-                                "written": args.value,
-                                "readback": v,
-                            },
-                            separators=(",", ":"),
-                        )
+                    _json_print(
+                        {
+                            "command": "reg write",
+                            "col": args.col,
+                            "row": args.row,
+                            "addr": args.addr,
+                            "addr_hex": f"0x{args.addr:X}",
+                            "written": args.value,
+                            "written_hex": f"0x{args.value:08X}",
+                            "readback": v,
+                            "readback_hex": f"0x{v:08X}",
+                        }
                     )
                 else:
                     print(f"readback=0x{v:08x}")
@@ -240,16 +260,16 @@ def main() -> int:
             if args.reg_action == "write-mmio":
                 v = write_reg_mmio(host, port, args.mmio_addr, args.value)
                 if args.json:
-                    print(
-                        json.dumps(
-                            {
-                                "cmd": "reg_write_mmio",
-                                "mmio": args.mmio_addr,
-                                "written": args.value,
-                                "readback": v,
-                            },
-                            separators=(",", ":"),
-                        )
+                    _json_print(
+                        {
+                            "command": "reg write-mmio",
+                            "mmio": args.mmio_addr,
+                            "mmio_hex": f"0x{args.mmio_addr:X}",
+                            "written": args.value,
+                            "written_hex": f"0x{args.value:08X}",
+                            "readback": v,
+                            "readback_hex": f"0x{v:08X}",
+                        }
                     )
                 else:
                     print(f"readback=0x{v:08x}")
@@ -257,18 +277,17 @@ def main() -> int:
         if args.command == "mem" and args.mem_action == "read":
             words = read_mem(host, port, args.col, args.row, args.addr, args.nwords)
             if args.json:
-                print(
-                    json.dumps(
-                        {
-                            "cmd": "mem_read",
-                            "col": args.col,
-                            "row": args.row,
-                            "addr": args.addr,
-                            "nwords": len(words),
-                            "words": words,
-                        },
-                        separators=(",", ":"),
-                    )
+                _json_print(
+                    {
+                        "command": "mem read",
+                        "col": args.col,
+                        "row": args.row,
+                        "addr": args.addr,
+                        "addr_hex": f"0x{args.addr:X}",
+                        "nwords": len(words),
+                        "words": words,
+                        "words_hex": [f"0x{w:08X}" for w in words],
+                    }
                 )
             else:
                 for i, w in enumerate(words):

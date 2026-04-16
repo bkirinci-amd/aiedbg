@@ -5,16 +5,79 @@ build-backend = "hatchling.build"
 [project]
 name = "aiedbg"
 version = "0.1.0"
-description = "AIE baremetal TCP debug: CLI, lab clients, and attach automation"
+description = "AIE baremetal TCP debug: aiedbg CLI, lab clients, and attach automation"
 readme = "README.md"
 requires-python = ">=3.8"
 dependencies = []
+license = {text = "Proprietary"}
+authors = [
+    {name = "Xilinx AI Engine Team", email = "aie-support@xilinx.com"},
+]
+keywords = ["aie", "debug", "baremetal", "xilinx", "tcp"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "License :: Other/Proprietary License",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.8",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Debuggers",
+    "Topic :: Software Development :: Embedded Systems",
+]
+
+[project.urls]
+Homepage = "http://gitenterprise.xilinx.com/SSW-SIP/aiedbg"
+Repository = "http://gitenterprise.xilinx.com/SSW-SIP/aiedbg.git"
+Documentation = "http://gitenterprise.xilinx.com/SSW-SIP/aiedbg/blob/main/README.md"
+"Bug Reports" = "http://gitenterprise.xilinx.com/SSW-SIP/aiedbg/issues"
 
 [project.optional-dependencies]
 attach = ["pexpect>=4.8"]
+dev = ["pytest>=7.0", "black", "mypy", "flake8"]
 
 [project.scripts]
 aiedbg = "aiedbg.__main__:main"
+aiedbg-deploy = "aiedbg.unified_deploy:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["aiedbg"]
+exclude = [
+    "*.pyc",
+    "__pycache__/",
+    "*.egg-info/",
+    ".git/",
+    ".pytest_cache/",
+]
+
+# Ship farm deploy + attach next to site-packages/ so aiedbg-deploy and repo_root layout work.
+[tool.hatch.build.targets.wheel.force-include]
+"aiedbg/aiedbg_ai_agent.md" = "aiedbg/aiedbg_ai_agent.md"
+"scripts/lab_deploy_cli.py" = "scripts/lab_deploy_cli.py"
+"scripts/deploy_customer_lab.py" = "scripts/deploy_customer_lab.py"
+"clients/aie_debug_attach.py" = "clients/aie_debug_attach.py"
+"clients/resnet_binary_client.py" = "clients/resnet_binary_client.py"
+
+[tool.hatch.build.targets.sdist]
+include = [
+    "aiedbg/",
+    "scripts/",
+    "clients/",
+    "release/",
+    "pyproject.toml",
+    "README.md",
+    "README.full.md",
+]
+exclude = [
+    "*.pyc",
+    "__pycache__/",
+    "*.egg-info/",
+    ".git/",
+    ".pytest_cache/",
+    "docs/",
+    "example/",
+    "tests/",
+]

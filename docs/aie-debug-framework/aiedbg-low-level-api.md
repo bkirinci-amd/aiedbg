@@ -5,7 +5,12 @@
 
 **Normative implementation (read the code):** `example/resnet_debug_adapter/src/binary_protocol.h`, `example/resnet_debug_adapter/src/debug_server.c`, `example/aie_lwip_debug_server/src/aie_debug_handler.c`, `example/aie_lwip_debug_server/src/xaie_integration.c`.
 
-**Host Python (pick one — same framing, same opcodes):** `clients/resnet_binary_client.py` (lab script) or `aiedbg/baremetal.py` / `python3 -m aiedbg` (CLI + `--json` + import API; see `aiedbg-cli-spec.md`).
+**Host Python (same framing, same opcodes):**
+
+- **`aiedbg/baremetal.py`** + **`python3 -m aiedbg`** — primary CLI and `--json` (see [aiedbg-cli-spec.md](aiedbg-cli-spec.md)).
+- **`clients/resnet_binary_client.py`** — standalone client; copied to farm **`~/`** by deploy for probes; optional for agents if they use **`aiedbg`** instead.
+
+**Quick index:** [README.md](../../README.md) · [buildfromsrc.md](../../buildfromsrc.md) · [architecture.md](../../architecture.md) · [README.md in this folder](README.md).
 
 ---
 
@@ -15,7 +20,7 @@
 - **Byte order:** **Little-endian** for all multi-byte fields.
 - **Framing:** Each **request** and **response** is one message:
   - Bytes **0–3:** `uint32_t length` — total message size in bytes, **including** these four bytes.
-  - Byte **4:** `uint8_t command` (request) or status discriminator (response; see §4).
+  - Byte **4:** `uint8_t command` (request) or status discriminator (response; see section 4).
   - Bytes **5 .. length-1:** command-specific payload.
 
 **Request `length` constraints (server — enforced in `debug_server.c`):**
@@ -55,7 +60,7 @@ All multi-byte fields `uint32_t` unless noted.
 - `num_rows`, `num_cols` — tile array extent (e.g. **11**, **38** on current VEK280 AIEML firmware).
 - `backend` — NUL-terminated ASCII in **32** bytes (e.g. `"resnet_binary"`).
 
-**Failure:** `resp_error_t` (§4).
+**Failure:** `resp_error_t` (section 4).
 
 **Semantics:** Valid `(col, row)` satisfy `0 <= col < num_cols`, `0 <= row < num_rows` for `READ_REG`, `WRITE_REG`, `READ_MEMORY`.
 
@@ -139,13 +144,13 @@ All multi-byte fields `uint32_t` unless noted.
 
 ## 8. Host MMIO convenience
 
-`resnet_binary_client.py` decomposes full MMIO addresses using `AIE_BASE = 0x20000000000`, `COL_SHIFT = 25`, `ROW_SHIFT = 20`. Wire format remains `(col, row, addr)` triples. The `--read <MMIO_ADDR>` flag extracts `col`, `row`, `offset` from the full address before sending `CMD_READ_REG`.
+Full 64-bit-style MMIO addresses are decomposed to `(col, row, tile_offset)` using **`AIE_MMIO_BASE = 0x20000000000`**, **`COL_SHIFT = 25`**, **`ROW_SHIFT = 20`**, low **`0xFFFFF`** — same math in **`clients/resnet_binary_client.py`** (`decompose_mmio_addr`) and **`aiedbg/baremetal.py`**. Wire format remains **`(col, row, addr)`** triples. **`resnet_binary_client.py --read`** and **`python3 -m aiedbg reg read-mmio`** both map **`MMIO_ADDR` → READ_REG** this way before sending **`CMD_READ_REG`**.
 
 ---
 
 ## 9. Planned protocol changes (WIP)
 
-Based on the development plan (`aiedbg-development-plan.md`), the following may affect the wire protocol:
+Based on the **roadmap** in root [`architecture.md`](../../architecture.md) (*Future complete architecture* / README *Future implementation*), the following may affect the wire protocol:
 
 **No new opcodes needed for:**
 - Core decoder, lock decoder, DMA decoder — these are host-side Python that issue multiple `READ_REG` calls and interpret the results. No firmware changes.

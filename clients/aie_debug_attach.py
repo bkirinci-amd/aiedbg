@@ -1,44 +1,17 @@
 #!/usr/bin/env python3
-"""AIE Debug Attach — deploy the TCP debug server ELF on a VEK280 A72 core.
+"""Farm automation: systest + XSDB to load the baremetal TCP debug server on VEK280 APU.
 
-The board must already be booted with a customer application (BOOT.BIN + ELF).
-This script does NOT use device program or BOOT.BIN — it attaches a debug server
-ELF via ``dow -force`` to a specific A72 core and verifies TCP connectivity.
+Purpose:
+  - Attach-only: ``--elf`` only → ``dow`` debug server (default ``--apu-core 1``, dual-apu ELF).
+  - Full deploy: ``--boot-bin`` + ``--customer-elf`` → power/device program / customer on A72 #0,
+    then debug server on A72 #1. Copies ELFs/BOOT to ``~/`` for XSDB paths.
 
-Two modes:
-  - Dual-core (--apu-core 1): loads resnet_debug_server_dual_apu.elf on A72 #1
-    alongside the running customer app. Customer app is not disturbed.
-  - Single-core (default, --apu-core 0): replaces customer app on A72 #0.
-    AIE tile state (core status, locks, DMA, memory) persists.
+Usage: Normally via ``aiedbg-deploy`` / ``scripts/lab_deploy_cli.py``. Direct:
+  ``python3 clients/aie_debug_attach.py --help``. Needs ``pexpect`` (``pip install ".[attach]"``).
+  Run on a host with ``/proj/systest/bin/systest``. Ping/TCP verification uses the farm host from
+  ``--farm-host`` or, when omitted, resolved from ``--board`` via cluster-ping; not for opening XSDB.
 
-Flow:
-  1. Connects via systest + XSDB and prints target / core status.
-  2. Checks which A72 cores are Running / idle.
-  3. Loads the debug-server ELF on the chosen core with ``dow -force``.
-  4. Verifies TCP :5555 via the farm host so a host/agent can use
-     ``resnet_binary_client.py`` for remote AIE register access.
-
-Usage:
-  # Dual-core: debug server on A72 #1, customer app untouched:
-  python3 aie_debug_attach.py \\
-      --elf path/to/resnet_debug_server_dual_apu.elf \\
-      --farm-host muscaria17 --board vek280-3 --apu-core 1
-
-  # Single-core: replaces customer app on A72 #0:
-  python3 aie_debug_attach.py \\
-      --elf path/to/resnet_debug_server.elf \\
-      --farm-host muscaria17 --board vek280-3
-
-  # Quick check: is the debug server already responding on TCP?
-  python3 aie_debug_attach.py --check-only --farm-host muscaria17
-
-  # After attach, from farm host:
-  ssh user@muscaria17 "python3 ~/resnet_binary_client.py 10.10.70.10 --read 0x20000332004"
-
-Build the ELF: cd example/resnet_debug_adapter && ./build.sh 2
-
-Prerequisites:
-  - pexpect: pip install pexpect
+See: README.md (Deploy, Run), buildfromsrc.md (server ELF), docs/aie-debug-framework/aiedbg-cli-spec.md.
 """
 
 import subprocess
@@ -48,6 +21,7 @@ import sys
 import time
 import argparse
 import shutil
+import importlib.util
 import threading
 import queue
 import socket
@@ -63,6 +37,8 @@ SYSTEST_TIMEOUT = int(os.environ.get("SYSTEST_TIMEOUT", "180"))
 SSH_PASSWORD = os.environ.get("SSH_PASSWORD", "")
 DEFAULT_BOARD_IP = "10.10.70.10"
 DEFAULT_PORT = 5555
+# Default A72 for debug-server dow: #1 (dual-apu ELF; customer stays on #0).
+DEFAULT_APU_CORE = 1
 
 
 class TargetParseError(Exception):
@@ -179,27 +155,27 @@ def resolve_elf_deploy_target(targets_text, apu_mode="primary", apu_core=None):
     """
     Choose which Cortex-A72 XSDB target receives the debug-server ELF.
 
-    Default: A72 #0 (the core running the customer app, which will be stopped and replaced).
-    AIE tile state persists through this replacement.
+    Default: A72 #1 (dual-apu flow; customer on #0 keeps running).
 
     ``apu_mode`` is reserved for future target-selection policy; only ``apu_core``
-    (default 0) selects the core today. Core #1 works with the dual-APU ELF
-    (resnet_debug_server_dual_apu.elf) which uses polled-mode GEM RX.
+    (default DEFAULT_APU_CORE / 1) selects the core today. Use core #0 with
+    ``resnet_debug_server.elf`` to replace the customer. Core #1 uses
+    ``resnet_debug_server_dual_apu.elf`` (polled-mode GEM RX).
 
     Returns:
         tuple: (logical_core_index, xsdb_target_id, log_line)
 
     Raises:
-        PrerequisiteError: If A72 #0 not found in targets.
+        PrerequisiteError: If the chosen A72 is not in XSDB targets.
     """
-    _ = apu_mode  # not used yet; deploy core is apu_core or 0
+    _ = apu_mode  # not used yet; deploy core is apu_core or DEFAULT_APU_CORE
     cores = parse_targets_output(targets_text)
-    if 0 not in cores:
+    if not cores:
         raise PrerequisiteError(
-            "Cortex-A72 #0 not found in XSDB targets. Board may not be booted."
+            "No Cortex-A72 cores found in XSDB targets. Board may not be booted."
         )
 
-    core = 0 if apu_core is None else int(apu_core)
+    core = DEFAULT_APU_CORE if apu_core is None else int(apu_core)
     if core not in cores:
         raise PrerequisiteError(
             f"Cortex-A72 #{core} not found in XSDB targets."
@@ -224,6 +200,62 @@ def _xsdb_text(spawn, maxlen=4000):
     if isinstance(buf, str):
         return buf[-maxlen:]
     return ""
+
+
+def _xsdb_tail_attach(buf, max_chars=12000):
+    """Full XSDB response for last command (pexpect `before`), same style as deploy_customer_lab."""
+    if not buf:
+        return ""
+    t = buf.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if len(t) <= max_chars:
+        return t
+    return "...[truncated — open interactive xsdb on farm for full text]\n" + t[-max_chars:]
+
+
+def _append_xsdb_buf(
+    xsdb_log: list[str],
+    label: str,
+    spawn,
+    *,
+    skip_if_empty: bool = False,
+) -> None:
+    text = _xsdb_tail_attach(getattr(spawn, "before", None))
+    if not text.strip():
+        if skip_if_empty:
+            return
+        text = "(no text captured before next xsdb% prompt — same as typing the command by hand)"
+    xsdb_log.append(f"\n=== XSDB: {label} ===\n{text}\n=== end {label} ===\n")
+
+
+def _flush_xsdb_buf(xsdb_log: list[str], *, subtitle: str) -> None:
+    print("\n" + "=" * 72, flush=True)
+    print(f"XSDB verbatim — {subtitle}", flush=True)
+    print("=" * 72, flush=True)
+    if xsdb_log:
+        sys.stdout.write("".join(xsdb_log))
+    else:
+        print("(no XSDB bodies buffered)\n", flush=True)
+    print("=" * 72 + "\n", flush=True)
+
+
+_deploy_customer_lab_mod = None
+
+
+def _load_deploy_customer_lab_mod(repo_root: str):
+    """Lazy-load ``scripts/deploy_customer_lab.py`` for shared COM0 capture helpers."""
+    global _deploy_customer_lab_mod
+    if _deploy_customer_lab_mod is not None:
+        return _deploy_customer_lab_mod
+    path = os.path.join(repo_root, "scripts", "deploy_customer_lab.py")
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"expected {path} (clone layout; COM0 reuse)")
+    spec = importlib.util.spec_from_file_location("aiedbg_deploy_customer_lab_com0", path)
+    if spec is None or spec.loader is None:
+        raise FileNotFoundError(f"could not load spec for {path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    _deploy_customer_lab_mod = mod
+    return mod
 
 
 _DOW_FAILURE = re.compile(
@@ -277,12 +309,18 @@ def deploy_elf_to_core(xsdb_session, target_id, elf_path, timeout=30, predow_com
         if index != 0:
             raise RuntimeError(f"Failed to select target {target_id}")
 
-        # Stop the core before replacing (customer app may be running or stuck)
-        xsdb_session.sendline("stop")
-        xsdb_session.expect(["xsdb%", pexpect.TIMEOUT], timeout=timeout)
-
+        # Reset the processor — handles both running cores (stops + resets) and
+        # power-on-reset cores.  We skip ``stop`` because it prints
+        # "The core is held in power-on-reset" whose text can leak into the
+        # dow-force expect and trigger a false failure via rlwrap buffering.
         xsdb_session.sendline("rst -proc")
         xsdb_session.expect(["xsdb%", pexpect.TIMEOUT], timeout=timeout)
+        time.sleep(0.5)
+        # Drain any leftover rlwrap/ANSI noise so dow's expect starts clean
+        try:
+            xsdb_session.read_nonblocking(size=8192, timeout=0.5)
+        except (pexpect.TIMEOUT, pexpect.EOF):
+            pass
 
         for cmd in predow_commands:
             xsdb_session.sendline(cmd)
@@ -343,9 +381,23 @@ def deploy_elf_to_core(xsdb_session, target_id, elf_path, timeout=30, predow_com
                     f"Tail: {tail!r}"
                 )
 
-        # Start execution
+        # Drain ALL leftover rlwrap noise before sending con — the dow
+        # progress output leaves multiple stale "xsdb%" prompts in the buffer
+        # which cause expect to match immediately, before XSDB processes con.
+        time.sleep(2)
+        while True:
+            try:
+                xsdb_session.read_nonblocking(size=16384, timeout=1)
+            except (pexpect.TIMEOUT, pexpect.EOF):
+                break
+
+        # Start execution — wait for the definitive "Running" banner, not
+        # just "xsdb%" which can be a stale prompt.
         xsdb_session.sendline("con")
-        index = xsdb_session.expect(["xsdb%", "Error", pexpect.TIMEOUT], timeout=timeout)
+        index = xsdb_session.expect(["Running", "Error", pexpect.TIMEOUT], timeout=timeout)
+        if index == 0:
+            # Consume the trailing xsdb% prompt
+            xsdb_session.expect(["xsdb%", pexpect.TIMEOUT], timeout=10)
         if index != 0:
             b = _xsdb_text(xsdb_session)
             raise RuntimeError(f"Failed to start execution (con): {b!r}")
@@ -504,23 +556,23 @@ def verify_board_reachability(board_ip, timeout=10, farm_host=None, username=Non
 
 
 def verify_tcp_service(board_ip, port, timeout=10, farm_host=None, username=None):
-    """Verify TCP port is open (local socket, or ``python3 -c`` over SSH to farm)."""
+    """Verify TCP port is open (local socket, or via resnet_binary_client on farm).
+
+    Uses ``resnet_binary_client.py --info`` instead of inline ``python3 -c``
+    because farm hosts often run tcsh which mangles parentheses in one-liners.
+    """
     target = _farm_ssh_target(farm_host, username)
     if target:
-        py = (
-            "import socket\n"
-            f"socket.create_connection(({board_ip!r},{port}),{timeout}).close()"
-        )
         try:
             r = subprocess.run(
                 [
                     'ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=no',
                     '-o', 'ConnectTimeout=10', target,
-                    'python3', '-c', py,
+                    f'python3 ~/resnet_binary_client.py {board_ip} --info',
                 ],
                 capture_output=True, text=True, timeout=timeout + 25,
             )
-            return r.returncode == 0
+            return r.returncode == 0 and 'status=' in r.stdout
         except (subprocess.TimeoutExpired, FileNotFoundError, Exception):
             return False
     try:
@@ -661,9 +713,11 @@ def run_full_verification(board_ip, initial_state, post_deploy_targets,
         return result
     result['layers_passed'] += 1
 
-    # Layer 2: TCP service availability
-    result['tcp_available'] = verify_tcp_service(
-        board_ip, DEFAULT_PORT, farm_host=farm_host, username=username)
+    # Layer 2: TCP service availability — retry because lwIP + PHY autoneg can
+    # take 20-30 seconds after the core starts running.
+    result['tcp_available'] = verify_tcp_service_with_retries(
+        board_ip, DEFAULT_PORT, max_attempts=4, base_delay=5, timeout=10,
+        farm_host=farm_host, username=username)
     if not result['tcp_available']:
         result['failure_layer'] = 'tcp_service'
         return result
@@ -714,6 +768,59 @@ puts "===TARGETS_END==="
 ''')
 
 
+def write_targets_refresh_tcl(tcl_path: str, targets_file: str) -> None:
+    """TCL: dump ``targets`` to a file (no ``conn`` — use while already in XSDB after attach)."""
+    with open(tcl_path, "w") as f:
+        f.write(
+            f'''\
+set fp [open "{targets_file}" w]
+puts $fp [targets]
+close $fp
+puts "===TARGETS_END==="
+'''
+        )
+
+
+def _a72_states_from_cores(cores):
+    """Map A72 core index (0, 1, …) to XSDB state string from parsed ``targets`` rows."""
+    out = {}
+    for c in cores:
+        lab = c.get("label", "")
+        if "Cortex-A72" not in lab:
+            continue
+        idx = c.get("core_index")
+        if idx is None:
+            continue
+        out[idx] = c.get("state", "Unknown")
+    return out
+
+
+def _print_tar6_com0_transcript(com0_blob: str, com0_dcl) -> None:
+    """Print buffered parallel COM0 (same helpers as ``deploy_customer_lab``)."""
+    if com0_dcl is None:
+        return
+    print(
+        "\n" + "=" * 72 + "\n"
+        "COM0 / PS UART — parallel capture during BOOT + tar 6 / dow / `con` "
+        "(printed after Step 3 targets, before debug-server attach; same order as "
+        "`aiedbg-deploy --customer-only`.)\n" + "=" * 72,
+        flush=True,
+    )
+    print("--- COM0 / PS UART (ssh → systest-client → connect com0) ---\n", flush=True)
+    if (com0_blob or "").strip():
+        sys.stdout.write(com0_blob)
+        if not com0_blob.endswith("\n"):
+            print()
+    else:
+        print("(no UART text captured — check SSH to com0 host, board name, or cable.)\n", flush=True)
+    print("--- end COM0 ---\n", flush=True)
+    if 0 < len((com0_blob or "").strip()) < 30:
+        print(
+            "[COM0] Very little text after `con` — confirm COM0 host, board slot, and cable.\n",
+            flush=True,
+        )
+
+
 # ── Target parsing and APU selection ─────────────────────────────────
 
 def parse_targets_file(targets_file):
@@ -736,7 +843,15 @@ def parse_targets_file(targets_file):
             continue
         num, label = int(m.group(1)), m.group(2).strip()
         state = "Unknown"
-        for s in ("Running", "Stopped", "Halted", "No Power", "Sleeping"):
+        for s in (
+            "Running",
+            "Stopped",
+            "Halted",
+            "Power On Reset",
+            "Lock Step Mode",
+            "No Power",
+            "Sleeping",
+        ):
             if s in label:
                 state = s
                 break
@@ -932,16 +1047,10 @@ def probe_with_retries(farm_host, username, board_ip, max_attempts=6):
 
 
 def print_success(ssh_target, board_ip, detail):
-    """Print the success banner with Claude commands."""
+    """Print probe result; ends at Debug channel ready (no follow-on command hints)."""
     print(f"  [PASS] {detail}")
     print(f"\n{'=' * 60}")
     print("Debug channel ready.")
-    print(f"\nClaude commands:")
-    print(f'  ssh {ssh_target} "python3 ~/resnet_binary_client.py {board_ip} --info"')
-    print(f'  ssh {ssh_target} "python3 ~/resnet_binary_client.py {board_ip} --read MMIO_ADDR"')
-    print(f'  ssh {ssh_target} "python3 ~/resnet_binary_client.py {board_ip} --write MMIO_ADDR VALUE"')
-    print(f"\nMMIO address = 0x20000000000 + (col << 25) + (row << 20) + offset")
-    print(f"  Example: tile (0, 3) offset 0x32004 -> 0x20000332004  (not 0x200006… — that is shim row 0)")
     print(f"{'=' * 60}")
 
 
@@ -1072,15 +1181,24 @@ def start_console_monitor(timeout=60, verbose=True):
 def parse_args(args=None):
     """Parse command line arguments for ELF attach on a booted board."""
     parser = argparse.ArgumentParser(
-        description="""AIE Debug Attach — replace customer app with debug server on A72 #0.
+        description=f"""AIE Debug Attach — load debug-server ELF on Cortex-A72 (default #{DEFAULT_APU_CORE}).
 
-The board must already be booted with a customer app. This script stops the app,
-loads the debug server ELF on the same core, and verifies TCP. AIE tile state persists.
+The board must already be booted. By default the ELF is downloaded to A72 #{DEFAULT_APU_CORE}
+(dual-apu image; customer on #0 is left running). Use --apu-core 0 with the single-core ELF
+to replace the customer on A72 #0.
 
 Examples:
-  %(prog)s --check-only --farm-host muscaria17 --board-ip 10.10.70.10
-  %(prog)s --elf example/resnet_debug_adapter/resnet_debug_server.elf \\
-      --farm-host muscaria17 --board vek280-3
+  # Full flow: boot board, deploy customer app, attach debug server
+  %(prog)s --boot-bin release/example_boot.bin --customer-elf release/example_customer.elf \\
+      --elf release/resnet_debug_server_dual_apu.elf \\
+      --board vek280-4
+
+  # Attach debug server only (board already booted with customer app)
+  %(prog)s --elf release/resnet_debug_server_dual_apu.elf \\
+      --board vek280-4
+
+  # Check if debug server is already running (farm host resolved from --board)
+  %(prog)s --check-only --board vek280-4 --board-ip 10.10.70.10
         """,
         formatter_class=argparse.RawDescriptionHelpFormatter
     )
@@ -1098,7 +1216,7 @@ Examples:
         dest='farm_host',
         metavar='HOST',
         default=os.environ.get("FARM_HOST", os.environ.get("PALIP", "")),
-        help='Farm host (board server) SSH hostname; env FARM_HOST or PALIP; legacy: --palip',
+        help='Farm host for SSH ping/TCP checks (default: env FARM_HOST/PALIP or resolved from --board via cluster-ping)',
     )
     board_group.add_argument('--username', default=os.environ.get("USER", ""),
                             help='SSH username (default: $USER)')
@@ -1110,25 +1228,61 @@ Examples:
     apu_group.add_argument('--apu-mode', choices=['primary', 'free', 'explicit'],
                           default=os.environ.get("APU_DEPLOY_MODE", "primary"),
                           help='Reserved for future APU selection policy; does not change dow core '
-                               'today. Use --apu-core to pick 0 (default) or 1.')
+                               f'today. Use --apu-core to pick 0 or 1 (default {DEFAULT_APU_CORE}).')
     apu_group.add_argument('--apu-core', type=int, choices=[0, 1],
-                          help='Cortex-A72 core for debug-server ELF (default 0). Use 1 with '
-                               'resnet_debug_server_dual_apu.elf for dual-core operation.')
+                          default=DEFAULT_APU_CORE,
+                          help='Cortex-A72 core for debug-server ELF (default %(default)s). '
+                               'Use 0 with resnet_debug_server.elf (replaces customer). '
+                               'Use 1 (default) with resnet_debug_server_dual_apu.elf.')
     apu_group.add_argument('--apu-tar', type=int, default=None,
                           help='xsdb tar index for explicit APU selection (legacy)')
 
     # Deployment options
     deploy_group = parser.add_argument_group('Deployment Options')
+    deploy_group.add_argument('--boot-bin',
+                             help='Platform PDI / BOOT.BIN to program the device (tar 11, device program). '
+                                  'When provided, the script power-cycles the board and boots it before '
+                                  'attaching the debug server. Requires --customer-elf.')
+    deploy_group.add_argument('--customer-elf',
+                             help='Customer application ELF to load on A72 #0 (dow -force, con). '
+                                  'Used with --boot-bin to boot the customer app before attaching '
+                                  'the debug server on A72 #1.')
     deploy_group.add_argument('--elf',
-                             help='Debug server ELF (replaces customer app on selected APU core, '
-                                  'default A72 #0). Build: example/resnet_debug_adapter ./build.sh 2')
+                             help='Debug server ELF. Default core is A72 #1 (dual-apu); '
+                                  'use --apu-core 0 for single-core ELF on A72 #0. '
+                                  'Build: example/resnet_debug_adapter ./build.sh 2')
+    deploy_group.add_argument(
+        '--com0-farm-host',
+        default=None,
+        metavar='HOST',
+        help='With --boot-bin: SSH here in parallel for PS UART (same as deploy_customer_lab / '
+             '$AIEDBG_COM0_HOST). Capture runs from after device program through --com0-seconds after `con`.',
+    )
+    deploy_group.add_argument(
+        '--com0-seconds',
+        type=float,
+        default=20.0,
+        metavar='SEC',
+        help='UART capture duration after `con` when COM0 parallel session is active (default %(default)s).',
+    )
+    deploy_group.add_argument(
+        '--com0-user',
+        default=None,
+        metavar='USER',
+        help='SSH user for --com0-farm-host (default: $USER).',
+    )
 
     # Monitoring and validation
     monitor_group = parser.add_argument_group('Monitoring and Validation')
     monitor_group.add_argument('--check-only', action='store_true',
-                              help='Check connectivity/availability without deployment')
-    monitor_group.add_argument('--com0-live', action='store_true',
-                              help='Show live console output during deployment')
+                              help='SSH to farm and probe TCP :5555; on success prints '
+                                   '"Debug channel ready." and exits (no deploy)')
+    monitor_group.add_argument(
+        '--com0-live',
+        action='store_true',
+        help='With --boot-bin + COM0 host: stream parallel UART during capture; else (attach-only) '
+             'start local systest-client COM0 filtered monitor before debug-server dow.',
+    )
     monitor_group.add_argument('--require-a72-1', action='store_true',
                               help='Require A72 #1 core availability (use with --check-only)')
 
@@ -1154,14 +1308,9 @@ Examples:
     if parsed.xsdb_predow is None:
         parsed.xsdb_predow = []
 
-    # Handle legacy --apu-tar compatibility
+    # Handle legacy --apu-tar compatibility (explicit XSDB target; mode hint only)
     if parsed.apu_tar is not None and parsed.apu_mode != "explicit":
         parsed.apu_mode = "explicit"
-        if parsed.apu_core is None:
-            # For backward compatibility, convert --apu-tar to --apu-core
-            # Note: This is a best-effort conversion that may need adjustment
-            # based on actual target mapping
-            pass
 
     return parsed
 
@@ -1174,13 +1323,19 @@ def validate_cli_args(args):
             "Use --check-only to probe TCP without attaching."
         )
 
+    if args.boot_bin and not args.customer_elf:
+        raise ValueError("--boot-bin requires --customer-elf (the app to load on A72 #0).")
+    if args.customer_elf and not args.boot_bin:
+        raise ValueError("--customer-elf requires --boot-bin (the PDI to program the device).")
+
     return True
 
 # ── Main Deployment Orchestration ──────────────────────────────────────
 
 def deploy_debug_server(config):
     """
-    Stop customer app on the chosen Cortex-A72 (default #0), load the debug-server ELF, verify TCP.
+    Load the debug-server ELF on the chosen Cortex-A72 (default #1). On A72 #0 the customer
+    is stopped and replaced; on A72 #1 the customer on #0 is left running (dual-apu ELF).
 
     Args:
         config: Dict with elf_path, board_ip, initial_targets, xsdb_session
@@ -1220,8 +1375,18 @@ def deploy_debug_server(config):
             initial_state['core_0_target_id'] = cores[deploy_core]['target_id']
 
         if config.get('elf_path'):
-            print(f"[Orchestrator] Replacing customer app on A72 #{deploy_core} (tar {deploy_tid})...")
-            print(f"[Orchestrator] AIE tile state will persist through this replacement.")
+            if deploy_core == 0:
+                print(
+                    f"[Orchestrator] Replacing customer app on A72 #0 (tar {deploy_tid})..."
+                )
+                print(
+                    "[Orchestrator] AIE tile state usually persists through this replacement."
+                )
+            else:
+                print(
+                    f"[Orchestrator] Loading debug server on A72 #{deploy_core} (tar {deploy_tid}); "
+                    "customer on A72 #0 unchanged."
+                )
 
             try:
                 deploy_success = deploy_elf_to_core(
@@ -1234,13 +1399,16 @@ def deploy_debug_server(config):
 
                 if deploy_success:
                     print(f"[Orchestrator] ELF deployment successful")
-                    result['deployment_method'] = 'elf_replace'
+                    result['deployment_method'] = (
+                        'elf_replace' if deploy_core == 0 else 'elf_dual_apu'
+                    )
                     result['target_core'] = deploy_core
+                    result['customer_preserved'] = deploy_core == 1
 
                     print(f"[Orchestrator] Running verification pipeline...")
 
-                    # Give the debug server time to initialize
-                    time.sleep(5)
+                    # Initial delay for debug server boot; TCP retries handle PHY autoneg
+                    time.sleep(10)
 
                     # Get updated targets for verification
                     updated_targets = config.get('updated_targets', config['initial_targets'])
@@ -1328,14 +1496,23 @@ def print_deployment_summary(result):
 
     print(f"\n{'=' * 60}")
     if result['success']:
-        print("PASS: Debug server deployed on A72 #0")
-        print(f"  Method: {result['deployment_method']}")
-        if result['target_core'] is not None:
-            print(f"  Target: A72 #{result['target_core']}")
-        if result.get('verification', {}).get('layers_passed'):
-            print(f"  Verification: {result['verification']['layers_passed']}/4 layers passed")
+        tc = result.get('target_core')
+        preserved = result.get('customer_preserved')
+        if tc is not None:
+            if preserved:
+                print(
+                    f"Deployment finished: debug server on A72 #{tc}; "
+                    "customer on A72 #0 unchanged."
+                )
+            else:
+                print(
+                    f"Deployment finished: debug server on A72 #{tc} "
+                    "(this core's prior image was replaced)."
+                )
+        else:
+            print("Deployment finished: debug server load and verification succeeded.")
     else:
-        print("FAIL: Debug server deployment failed")
+        print("Deployment did not complete successfully.")
         print(f"  Error: {result.get('error', 'Unknown error')}")
         if result.get('verification', {}).get('failure_layer'):
             print(f"  Failed at: {result['verification']['failure_layer']} verification layer")
@@ -1407,7 +1584,11 @@ def main():
 
     # Parse and validate CLI arguments
     args = parse_args()
-    validate_cli_args(args)
+    try:
+        validate_cli_args(args)
+    except ValueError as e:
+        print(f"Error: {e}")
+        sys.exit(2)
 
     username = args.username
     boardname = args.board
@@ -1428,7 +1609,7 @@ def main():
                 if result:
                     boardname, farm_host = result
         if not farm_host:
-            print("Error: need --farm-host (or --board for discovery) to probe the server.")
+            print("Error: need --board (cluster-ping farm resolution) or --farm-host to probe the server.")
             sys.exit(1)
         ssh_target = f"{username}@{farm_host}" if username else farm_host
         ensure_ssh_key_auth(ssh_target)
@@ -1441,7 +1622,7 @@ def main():
             print(f"  Detail: {detail}")
             print(f"  Attach with: python3 {os.path.basename(__file__)} "
                   f"--elf path/to/resnet_debug_server.elf "
-                  f"--board BOARDNAME --farm-host FARM")
+                  f"--board BOARDNAME")
         sys.exit(0 if ok else 1)
 
     # ── Discovery ────────────────────────────────────────────────────
@@ -1457,6 +1638,10 @@ def main():
             farm_host = found
             print(f"[Discovery] {boardname} -> {farm_host}")
 
+    # So create_deployment_config / TCP verification see the resolved host (not only local var).
+    if farm_host:
+        args.farm_host = farm_host
+
     # ── Validate ELF + copy to ~/ for dow on farm host (shared NFS home) ─
     elf_local = os.path.abspath(os.path.expanduser(args.elf))
     if not os.path.exists(elf_local):
@@ -1465,22 +1650,56 @@ def main():
     elf_basename = os.path.basename(elf_local)
     elf_xsdb_path = copy_to_home(elf_local, elf_basename)
 
+    # ── Validate + copy boot-bin and customer-elf if provided ────────
+    boot_bin_path = None
+    customer_elf_path = None
+    if args.boot_bin:
+        boot_bin_local = os.path.abspath(os.path.expanduser(args.boot_bin))
+        if not os.path.exists(boot_bin_local):
+            print(f"Error: BOOT.BIN not found: {boot_bin_local}")
+            sys.exit(1)
+        boot_bin_path = copy_to_home(boot_bin_local, os.path.basename(boot_bin_local))
+    if args.customer_elf:
+        cust_elf_local = os.path.abspath(os.path.expanduser(args.customer_elf))
+        if not os.path.exists(cust_elf_local):
+            print(f"Error: Customer ELF not found: {cust_elf_local}")
+            sys.exit(1)
+        customer_elf_path = copy_to_home(cust_elf_local, os.path.basename(cust_elf_local))
+
+    com0_cfg_host = (
+        (getattr(args, "com0_farm_host", None) or "").strip()
+        or os.environ.get("AIEDBG_COM0_HOST", "").strip()
+    )
+    if com0_cfg_host and not args.boot_bin:
+        print(
+            "[Note] --com0-farm-host / AIEDBG_COM0_HOST is ignored without --boot-bin "
+            "(parallel COM0 runs only in the BOOT + customer XSDB phase).",
+            flush=True,
+        )
+
     # ── Generate TCL script (targets only — no device program) ───────
     tcl_path = os.path.expanduser("~/aie_debug_deploy.tcl")
     targets_file = os.path.expanduser("~/aie_debug_targets.txt")
     write_check_tcl(tcl_path, targets_file)
 
     # ── Banner ───────────────────────────────────────────────────────
-    mode_label = "attach (replaces customer app on A72 #0)"
+    if boot_bin_path:
+        mode_label = "full deploy (boot + customer app + debug server)"
+    elif args.apu_core == 0:
+        mode_label = "attach (replaces customer on A72 #0)"
+    else:
+        mode_label = f"attach (debug server on A72 #{args.apu_core}; customer on #0 if dual-apu)"
     deployment_info = f"ELF: {args.elf}  (dow path: {elf_xsdb_path})"
 
     print(f"\n{'=' * 60}")
     print(f"AIE Debug {mode_label}")
     print(f"  Board    : {boardname}")
-    print(f"  Deploy   : {deployment_info}")
+    if boot_bin_path:
+        print(f"  BOOT.BIN : {args.boot_bin}  (dow path: {boot_bin_path})")
+        print(f"  Cust ELF : {args.customer_elf}  (dow path: {customer_elf_path})")
+    print(f"  Debug ELF: {deployment_info}")
     print(f"  Board IP : {args.board_ip}")
-    print(f"  APU mode : {args.apu_mode}"
-          + (f" (core {args.apu_core})" if args.apu_core is not None else "")
+    print(f"  APU mode : {args.apu_mode} (core {args.apu_core})"
           + (f" (tar {args.apu_tar})" if args.apu_tar is not None else ""))
     if farm_host:
         print(f"  Farm host: {farm_host}")
@@ -1524,17 +1743,171 @@ def main():
             pass
         sys.exit(1)
 
-    # ── Step 2: xsdb + TCL script ────────────────────────────────────
+    # ── Step 2: xsdb ────────────────────────────────────────────────
+    # Buffer XSDB text (like deploy_customer_lab.py): systest/power stay streamed; XSDB
+    # conn→con is one verbatim block so output matches a manual two-console session.
+    xsdb_buf: list[str] = []
+
     print("[Step 2] Opening XSDB...")
+    child.logfile_read = None
     child.sendline("xsdb")
     idx = child.expect([r'xsdb%', r'Unrecognized', pexpect.TIMEOUT], timeout=15)
     if idx != 0:
         alt = "/everest/set_vnc_bkup/vnc/t50/es1/tools/Labtools/9999.0/bin/xsdb"
         child.sendline(alt)
         child.expect(r'xsdb%', timeout=30)
+    _append_xsdb_buf(xsdb_buf, "xsdb (initial shell)", child, skip_if_empty=True)
     time.sleep(1)
 
-    print(f"[Step 2] Checking board state via TCL script ({tcl_path})...")
+    com0_parallel_used_live = False
+    pending_tar6_com0 = None  # set in Step 2b; printed after Step 3 (customer-only transcript order)
+
+    # ── Step 2b: boot board + customer app (if --boot-bin provided) ──
+    if boot_bin_path:
+        child.logfile_read = sys.stdout
+        print("\n[Step 2b] Power cycling board...")
+        child.sendline("exit")
+        child.expect(board_prompt, timeout=30)
+        child.sendline("power 0")
+        child.expect(board_prompt, timeout=SYSTEST_TIMEOUT)
+        time.sleep(2)
+        child.sendline("power 1")
+        child.expect(board_prompt, timeout=SYSTEST_TIMEOUT)
+        time.sleep(3)
+        print("[Step 2b] Board powered on. Re-opening XSDB...")
+        child.sendline("xsdb")
+        idx = child.expect([r'xsdb%', r'Unrecognized', pexpect.TIMEOUT], timeout=15)
+        if idx != 0:
+            child.sendline("/everest/set_vnc_bkup/vnc/t50/es1/tools/Labtools/9999.0/bin/xsdb")
+            child.expect(r'xsdb%', timeout=30)
+        time.sleep(1)
+
+        child.logfile_read = None
+        print("[Step 2b] Connecting and programming device...")
+        child.sendline("conn")
+        child.expect(r'xsdb%', timeout=30)
+        _append_xsdb_buf(xsdb_buf, "xsdb% conn", child, skip_if_empty=True)
+
+        child.sendline("tar 11")
+        child.expect(r'xsdb%', timeout=30)
+        _append_xsdb_buf(xsdb_buf, "xsdb% tar 11", child, skip_if_empty=True)
+
+        print(f"[Step 2b] device program {boot_bin_path}")
+        child.sendline(f"device program {boot_bin_path}")
+        idx = child.expect([r'xsdb%', pexpect.TIMEOUT], timeout=120)
+        if idx == 1:
+            print("[ERROR] device program timed out after 120s.")
+            cleanup_systest_session(child, board_prompt)
+            sys.exit(1)
+        _append_xsdb_buf(xsdb_buf, "xsdb% device program …", child, skip_if_empty=True)
+        time.sleep(3)
+
+        com0_parallel_host = (
+            (getattr(args, "com0_farm_host", None) or "").strip()
+            or os.environ.get("AIEDBG_COM0_HOST", "").strip()
+        )
+        com0_capture_seconds = float(getattr(args, "com0_seconds", 20.0) or 20.0)
+        com0_ssh_user = (
+            (getattr(args, "com0_user", None) or "").strip()
+            or os.environ.get("USER", "")
+            or ""
+        )
+        com0_thread = None
+        stop_com0 = None
+        com0_chunks: list[str] = []
+        com0_dcl = None
+        com0_had_parallel_session = False
+        if com0_parallel_host:
+            try:
+                com0_dcl = _load_deploy_customer_lab_mod(repo_root)
+            except OSError as exc:
+                print(f"[WARN] Could not load COM0 helpers: {exc}; parallel COM0 disabled.", flush=True)
+            else:
+                print(
+                    f"[COM0] Parallel session: ssh → {com0_parallel_host} → systest-client → connect com0 "
+                    f"(second client / COM0; UART for {com0_capture_seconds:.0f}s after `con`).",
+                    flush=True,
+                )
+                stop_com0 = threading.Event()
+                stop_com0.clear()
+                com0_thread = threading.Thread(
+                    target=com0_dcl._com0_capture_worker,
+                    args=(
+                        boardname,
+                        com0_parallel_host,
+                        com0_ssh_user,
+                        com0_chunks,
+                        stop_com0,
+                    ),
+                    kwargs={"mirror_stdout": args.com0_live},
+                    daemon=True,
+                )
+                com0_thread.start()
+                com0_had_parallel_session = True
+                com0_parallel_used_live = bool(args.com0_live)
+                time.sleep(2)
+
+        print(f"[Step 2b] Loading customer app on A72 #0 (tar 6)...")
+        child.sendline("tar 6")
+        child.expect(r'xsdb%', timeout=30)
+        _append_xsdb_buf(xsdb_buf, "xsdb% tar 6", child, skip_if_empty=True)
+        child.sendline("rst -proc")
+        child.expect(r'xsdb%', timeout=30)
+        _append_xsdb_buf(xsdb_buf, "xsdb% rst -proc", child, skip_if_empty=True)
+        child.sendline(f"dow -force {customer_elf_path}")
+        idx = child.expect([r'xsdb%', pexpect.TIMEOUT], timeout=120)
+        if idx == 1:
+            if com0_thread is not None and stop_com0 is not None:
+                stop_com0.set()
+                com0_thread.join(timeout=25)
+            print("[ERROR] dow -force customer ELF timed out.")
+            cleanup_systest_session(child, board_prompt)
+            sys.exit(1)
+        _append_xsdb_buf(xsdb_buf, "xsdb% dow -force …", child, skip_if_empty=True)
+        child.sendline("con")
+        child.expect(r'xsdb%', timeout=30)
+        _append_xsdb_buf(xsdb_buf, "xsdb% con", child, skip_if_empty=True)
+        print("[Step 2b] Customer app running on A72 #0.")
+        com0_blob = ""
+        if com0_had_parallel_session and com0_thread is not None and stop_com0 is not None:
+            sec = max(0.5, float(com0_capture_seconds))
+            live = "streaming to stdout (--com0-live)" if args.com0_live else "buffered; full dump follows"
+            print(
+                f"\n[COM0] capturing UART in parallel for {sec:.1f}s after `con` ({live}) …",
+                flush=True,
+            )
+            time.sleep(sec)
+            stop_com0.set()
+            com0_thread.join(timeout=25)
+            com0_blob = "".join(com0_chunks)
+            com0_thread = None
+        else:
+            time.sleep(3)
+        if not com0_had_parallel_session and not com0_parallel_host:
+            print(
+                "[Note] Application UART / printf output does not appear in this log without COM0. "
+                "XSDB dow section map / progress is not app stdout. Use --com0-farm-host or AIEDBG_COM0_HOST, "
+                "or open a second terminal: systest-client → connect com0 (two-console flow).",
+                flush=True,
+            )
+
+        _flush_xsdb_buf(
+            xsdb_buf,
+            subtitle="BOOT + customer (initial XSDB + conn through con on A72 #0)",
+        )
+
+        if com0_had_parallel_session and com0_dcl is not None:
+            pending_tar6_com0 = {"blob": com0_blob, "dcl": com0_dcl}
+    else:
+        _flush_xsdb_buf(
+            xsdb_buf,
+            subtitle="XSDB (initial shell before TCL targets query)",
+        )
+
+    child.logfile_read = sys.stdout
+
+    # ── Step 3: check board state via TCL ─────────────────────────────
+    print(f"\n[Step 3] Checking board state via TCL script ({tcl_path})...")
     child.sendline(f"source {tcl_path}")
     idx = child.expect([r'===TARGETS_END===', pexpect.TIMEOUT], timeout=180)
     full_output = child.before or ''
@@ -1543,10 +1916,14 @@ def main():
         print(f"\n[ERROR] TCL script timed out after 180s.")
         print(f"XSDB output (last 2000 chars):")
         print(full_output[-2000:])
+        if pending_tar6_com0 is not None:
+            _print_tar6_com0_transcript(
+                pending_tar6_com0["blob"],
+                pending_tar6_com0["dcl"],
+            )
         child.close()
         sys.exit(1)
 
-    # ── Step 3: board status + deployment strategy ───────────────────
     print("\n[Step 3] Board status:")
     cores = parse_targets_file(targets_file)
     if not cores:
@@ -1563,15 +1940,24 @@ def main():
         targets_output = ""
         print(f"  [WARN] Could not read targets file: {targets_file}")
 
+    if pending_tar6_com0 is not None:
+        _print_tar6_com0_transcript(
+            pending_tar6_com0["blob"],
+            pending_tar6_com0["dcl"],
+        )
+        pending_tar6_com0 = None
+
     # ── Step 4: require a running app before ELF attach ───────────────
     print(f"\n[Step 4] Application presence check (APU or RPU must be Running)...")
     ok_running = verify_running_application(
         cores, running_apu, running_rpu, after_deploy=False)
     if not ok_running:
+        if boot_bin_path:
+            print("[FAIL] Customer app did not start after device program + dow. Check BOOT.BIN and ELF.")
         cleanup_systest_session(child, board_prompt)
         sys.exit(1)
 
-    if args.com0_live:
+    if args.com0_live and not com0_parallel_used_live:
         try:
             print("\n[Step 5a] Live serial (com0) monitor — filtered debug banners...")
             start_console_monitor()
@@ -1579,17 +1965,80 @@ def main():
             print(f"[WARN] Could not start com0 monitor (run from a host with systest-client?): {e}")
 
     # ── Step 5: ELF attach + verification orchestrator ───────────────
-    print(f"\n[Step 5] Replacing customer app with debug server...")
+    deploy_core = int(args.apu_core) if args.apu_core is not None else DEFAULT_APU_CORE
+    if deploy_core == 0:
+        print(
+            "\n[Step 5] Loading debug server on A72 #0 "
+            "(replaces the image already running on that core)..."
+        )
+    else:
+        print(
+            f"\n[Step 5] Loading debug server on A72 #{deploy_core}; "
+            "customer on A72 #0 unchanged..."
+        )
     config = create_deployment_config(args, targets_output, child, elf_xsdb_path=elf_xsdb_path)
     result = deploy_debug_server(config)
 
+    if result.get("success"):
+        refresh_tcl_path = os.path.expanduser("~/aie_debug_targets_refresh.tcl")
+        refresh_tcl_ok = False
+        try:
+            write_targets_refresh_tcl(refresh_tcl_path, targets_file)
+            refresh_tcl_ok = True
+        except OSError as exc:
+            print(
+                f"\n[Step 5b] [WARN] Could not write refresh TCL ({exc}); "
+                "skipping post-attach XSDB targets view.",
+                flush=True,
+            )
+        if refresh_tcl_ok and child.isalive():
+            print(
+                "\n[Step 5b] XSDB targets after debug-server attach "
+                "(same listing style as Step 3; use this to confirm Cortex-A72 #0 / #1)...",
+                flush=True,
+            )
+            child.logfile_read = sys.stdout
+            child.sendline(f"source {refresh_tcl_path}")
+            idx = child.expect([r"===TARGETS_END===", pexpect.TIMEOUT], timeout=120)
+            if idx != 0:
+                print(
+                    "  [WARN] targets refresh timed out — check `targets` manually at xsdb%.",
+                    flush=True,
+                )
+            else:
+                cores_post = parse_targets_file(targets_file)
+                print("\n[Step 5b] Board status:")
+                if cores_post:
+                    print_board_status(cores_post)
+                    if result.get("customer_preserved") and result.get("target_core") == 1:
+                        a72s = _a72_states_from_cores(cores_post)
+                        s0, s1 = a72s.get(0), a72s.get(1)
+                        if s0 == "Running" and s1 == "Running":
+                            print(
+                                "  [PASS] Cortex-A72 #0 and #1 both Running in XSDB "
+                                "(dual-apu attach expectation).",
+                                flush=True,
+                            )
+                        else:
+                            print(
+                                f"  [WARN] XSDB A72 states after attach: #0={s0!r}, #1={s1!r} "
+                                "(ideal: both Running). TCP checks already passed; if #1 is not Running yet, "
+                                "wait briefly and run `targets` again in this xsdb session.",
+                                flush=True,
+                            )
+                else:
+                    print("  (no targets parsed from file)", flush=True)
+        elif refresh_tcl_ok:
+            print("\n[Step 5b] [WARN] XSDB session closed; skipping post-attach targets view.", flush=True)
+
     print_deployment_summary(result)
 
-    steps = get_recommended_next_steps(result, args.board_ip)
-    if steps:
-        print(f"\nNext Steps:")
-        for step in steps:
-            print(f"  • {step}")
+    if not result['success']:
+        steps = get_recommended_next_steps(result, args.board_ip)
+        if steps:
+            print(f"\nTroubleshooting:")
+            for step in steps:
+                print(f"  • {step}")
 
     finish_systest_session(child, board_prompt, args.keep_alive)
     exit_code = 0 if result['success'] else 1

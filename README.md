@@ -1,51 +1,138 @@
 # aiedbg
 
-A GDB-like interactive debug tool for AMD AIE (AI Engine) hardware.
+**aiedbg** is host-side Python tooling for AMD AIE (AI Engine) hardware on Versal. A baremetal TCP **:5555** debug server on the board (typical layout: customer app on A72 core #0, server on A72 core #1) and the `aiedbg` CLI you run from a farm host to inspect tiles, core status, and registers.
 
-Debug lock stalls, DMA hangs, stream switch misconfigurations, and core faults -- with a unified command interface that works against both real hardware (via xsdb) and simulation (via QEMU).
+It helps debug lock stalls, DMA hangs, stream switch misconfigurations, and core faults through a host command interface: deterministic register I/O and hardware state decoding, for humans and agents.
 
-**Pure software, for humans and AI agents alike.** aiedbg is a deterministic software tool with no AI or agent features internally. It reads registers, decodes hardware state, and produces structured output. Human engineers use it interactively (like GDB). AI agents (Cursor, Claude Code, Copilot) use it via MCP server, JSON mode, or Python API for automated debugging. Same core tool, different interfaces.
+---
 
-## Features
+## Install
 
-- **Tile-based navigation** -- `tile 0,3` to switch context, then inspect core, locks, DMA, stream switch
-- **Lock debugging** -- scan all tiles for stuck locks, inspect individual lock values
-- **DMA inspection** -- view channel status, BD chains, transfer progress, stall reasons
-- **Stream switch analysis** -- decode circuit-switched and packet-switched routes per tile
-- **Call stack** -- `bt` to get a full backtrace with ELF symbol and DWARF source line resolution
-- **Dual backend** -- same commands work against xsdb (real HW) or QEMU (simulated)
-- **Global scans** -- `scan locks`, `scan dma`, `scan cores` across the entire AIE array
+**1.** Clone the repo:
 
-## AI/Agent Integration
-
-aiedbg exposes three access modes for AI agents:
-
-| Mode | Use case | Example |
-|------|----------|---------|
-| **MCP Server** | Cursor, Claude Code -- agent calls tools natively | `python -m aiedbg.mcp_server` |
-| **CLI --json** | Shell-based agents, scripts, CI/CD | `aiedbg --json scan locks` |
-| **Python API** | Python agent frameworks, custom toolchains | `from aiedbg.api import AieDebugger` |
-
-**Quick MCP setup (Cursor):** Add to `~/.cursor/mcp.json`:
-
-```json
-{
-  "mcpServers": {
-    "aiedbg": {
-      "command": "python",
-      "args": ["-m", "aiedbg.mcp_server"],
-      "env": {"AIEDBG_BACKEND": "qemu", "AIEDBG_HOST": "localhost", "AIEDBG_PORT": "5555"}
-    }
-  }
-}
+```bash
+git clone http://gitenterprise.xilinx.com/SSW-SIP/aiedbg.git
+cd aiedbg
 ```
 
-Then the AI agent can call `aiedbg_scan_locks`, `aiedbg_core_status`, `aiedbg_backtrace`, etc. as native MCP tools with structured JSON input/output.
+**2.** Install the **`aiedbg`** package.
 
-## Architecture
+```bash
+python3 -m pip install --user ".[attach]"
+```
 
-See [architecture.md](architecture.md) for the full design document.
+**3.** Check entry points:
 
-## Status
+```bash
+aiedbg --help
+aiedbg-deploy --help
+```
 
-Under active development. See [architecture.md](architecture.md) for the design.
+---
+## Setup Example Application (working testkernel example)
+
+Go to: [buildfromsrc.md — section 2](buildfromsrc.md#2-example-application-testkernel-vek280) for build and deploy steps.
+
+
+## Deploy debugger (working testkernel example)
+
+Run from your **aiedbg** clone. Replace `muscaria18`, `vek280-4`, and paths with your farm host, systest board, and aiebaremetal artifacts as needed.
+
+### Full deploy
+
+Typical layout: BOOT + customer on A72 #0, TCP debug server on A72 #1. Paths below follow `example/testkernel` (see [buildfromsrc.md](buildfromsrc.md)). After BOOT + customer, the log includes a single **XSDB verbatim** block (same style as `aiedbg-deploy --customer-only`).
+
+```bash
+cd /path/to/aiedbg
+export AIEDBG_COM0_HOST=muscaria18
+aiedbg-deploy --board vek280-4 \
+  --boot-bin ~/Vek280BOOT.BIN \
+  --customer-elf ~/vek280.elf \
+  --com0-seconds 25
+```
+---
+
+## Run
+Below is *current cli functionality* provided by aiedbg. You can run these commands, if you'd like to practice debugging a specific use case go to the next section.
+
+Default board IP **10.10.70.10** and TCP **5555** match `example/resnet_debug_adapter/main.c` unless you change them.
+
+```bash
+ssh user@muscaria18
+ping -c 2 10.10.70.10
+
+# Device geometry + tile kinds
+python3 -m aiedbg --json tile list --host 10.10.70.10
+
+# Core status on every AIE tile
+python3 -m aiedbg --json scan cores --host 10.10.70.10
+
+# Tile-relative read (0x02): replace COL ROW ADDR.
+python3 -m aiedbg --json reg --host 10.10.70.10 read COL ROW 0xADDR
+# Example:
+python3 -m aiedbg --json reg --host 10.10.70.10 read 0 3 0x32004
+
+# Tile-relative write (0x03): replace COL ROW ADDR VALUE — use only when you intend to change HW.
+python3 -m aiedbg --json reg --host 10.10.70.10 write COL ROW 0xADDR 0xVALUE
+
+# MMIO read (0x02): replace FULLADDR.
+python3 -m aiedbg --json reg --host 10.10.70.10 read-mmio 0xFULLADDR
+# Example:
+python3 -m aiedbg --json reg --host 10.10.70.10 read-mmio 0x20000332004
+
+# MMIO write (0x03): replace FULLADDR VALUE — use only when you intend to change HW.
+python3 -m aiedbg --json reg --host 10.10.70.10 write-mmio 0xFULLADDR 0xVALUE
+
+# Tile memory read (0x04): replace COL ROW START NWORDS (≤256 words per request).
+python3 -m aiedbg --json mem --host 10.10.70.10 read COL ROW 0xSTART NWORDS
+# Example:
+python3 -m aiedbg --json mem --host 10.10.70.10 read 0 3 0x0 16
+```
+
+---
+
+## Setup Example Application (testkernel hang lab example)
+
+Go to: [buildfromsrc.md — section 3](buildfromsrc.md#3-walkthrough-stuck-app-testkernel-hang-lab) for setup of use case
+
+### Full deploy (`example/testkernel` with `gr.run(1)` commented out)
+
+```bash
+cd /path/to/aiedbg
+aiedbg-deploy --board vek280-4 \
+  --boot-bin ~/Vek280BOOT.BIN \
+  --customer-elf ~/vek280.elf \
+  --com0-seconds 25
+```
+
+### Quick connection check
+
+```bash
+ssh user@muscaria18
+ping -c 2 10.10.70.10
+python3 -m aiedbg --json tile list --host 10.10.70.10
+```
+Then follow next section to debug this issue with AI Agent.
+
+---
+
+## Debugging with AI agents
+
+**PROMPT** — open a new Claude Code chat and paste (edit host, board, IP as needed):
+
+```text
+Read aiedbg/aiedbg_ai_agent.md. The AIE app on vek280-4 is stuck after con. The debug server is reachable at 10.10.70.10:5555 from the farm. Farm host is muscaria18. cd to the aiedbg clone on the farm, then use python3 -m aiedbg to read AIE state and infer root cause of issue from registers.
+```
+
+After the agent helps narrow the cause, apply fixes and rerun your board flow to confirm.
+
+---
+
+## Related docs
+
+- [aiedbg/aiedbg_ai_agent.md](aiedbg/aiedbg_ai_agent.md) — farm SSH, **`aiedbg` flag order**, copy-paste reads (for humans and AI agents)
+- [docs/aie-debug-framework/README.md](docs/aie-debug-framework/README.md) — CLI and wire-format index, end-to-end flow
+- [buildfromsrc.md](buildfromsrc.md) — server ELF (section 1), testkernel build/deploy (section 2), stuck-app hang lab (section 3)
+- [architecture.md](architecture.md) — design, wire protocol, opcodes, lab stack
+
+Copyright © 2026 Advanced Micro Devices, Inc.

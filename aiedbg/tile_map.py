@@ -1,4 +1,11 @@
-"""AIEML tile kind from row — matches VEK280 defaults in xaie_hw_config.h."""
+"""VEK280 AIEML tile row → kind (shim / memtile / aie) for ``tile list`` and ``scan cores``.
+
+Purpose: Label each (col, row) for device geometry from GET_DEVICE_INFO.
+
+Usage: ``enumerate_tiles`` / ``aie_tiles_only`` from ``aiedbg/__main__.py``.
+
+Matches default row layout assumptions in ``xaie_hw_config.h`` (shim row 0, mem rows 1–2, AIE from 3).
+"""
 
 from __future__ import annotations
 

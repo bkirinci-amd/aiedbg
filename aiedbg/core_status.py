@@ -1,8 +1,11 @@
-"""Decode AI Engine tile core status register (tile-relative offset 0x32004).
+"""Decode AIE core status (tile MMIO offset 0x32004) for human/JSON ``scan cores`` output.
 
-Bit indices match ``thirdparty/aielib/include/xaiengine/xaie_util_status.h``
-(``XAIE_CORE_STATUS_*_BIT``). Summary string is a coarse label for ``scan cores``;
-see ``flags`` in JSON for asserted bits.
+Purpose: Turn raw 32-bit core status into short labels (stalls, halt, done) and bit flags.
+
+Usage: Imported by ``aiedbg/__main__.py`` for ``aiedbg scan cores``; JSON adds ``flags``.
+
+Source of truth for bit positions: ``XAIE_CORE_STATUS_*_BIT`` in aielib
+(``xaie_util_status.h`` / xaiemlgbl).
 """
 
 from __future__ import annotations
