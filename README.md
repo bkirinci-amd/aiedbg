@@ -40,7 +40,7 @@ Run from your **aiedbg** clone. Replace `muscaria18`, `vek280-4`, and paths with
 
 ### Full deploy
 
-Typical layout: **console 1** runs `device program` (BOOT) on the machine where you start `aiedbg-deploy`; **console 2** runs on a second farm host (`export AIEDBG_COM0_HOST=muscaria17` or `AIEDBG_SECOND_CLIENT_HOST`) via `ssh` → `systest-client` → `xsdb` → `conn` → `tar` / `rst` / `dow` customer ELF → `con`, then the same console-2 XSDB session loads the TCP debug server ELF. `--com0-seconds` is a post–customer-`con` settle wait on console 2 (use a separate serial session if you need PS UART).
+Typical layout: **console 1** runs `device program` (BOOT) on the machine where you start `aiedbg-deploy`; **console 2** runs on a second farm host (`export AIEDBG_COM0_HOST=muscaria17` or `AIEDBG_SECOND_CLIENT_HOST`) via `ssh` → `systest-client` → `xsdb` → `conn` → `tar` / `rst` / `dow` customer ELF → `con`, then the same console-2 XSDB session loads the TCP debug server ELF. For that `tar` line, the tool scans `targets` and prefers an A72 that is not already `Running` (lab flow often uses whatever idle APU is free, not a fixed index); use `--apu-core 0` or `1` to force. `--com0-seconds` is a post–customer-`con` settle wait on console 2 (use a separate serial session if you need PS UART).
 
 ```bash
 cd /path/to/aiedbg

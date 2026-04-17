@@ -2,9 +2,9 @@
 """Farm automation: systest + XSDB to load the baremetal TCP debug server on VEK280 APU.
 
 Purpose:
-  - Attach-only: ``--elf`` only → ``dow`` debug server (default ``--apu-core 1``, dual-apu ELF).
-  - Full deploy: ``--boot-bin`` + ``--customer-elf`` → power/device program / customer on A72 #0,
-    then debug server on A72 #1. Copies ELFs/BOOT to ``~/`` for XSDB paths.
+  - Attach-only: ``--elf`` only → ``dow`` debug server (default: idle A72 from ``targets``; override ``--apu-core``).
+  - Full deploy: ``--boot-bin`` + ``--customer-elf`` → BOOT + customer, then debug server on an A72 chosen
+    from ``targets`` (idle core preferred). Copies ELFs/BOOT to ``~/`` for XSDB paths.
 
 Usage: Normally via ``aiedbg-deploy`` / ``scripts/lab_deploy_cli.py``. Direct:
   ``python3 clients/aie_debug_attach.py --help``. Needs ``pexpect`` (``pip install ".[attach]"``).
@@ -151,16 +151,45 @@ def validate_deployment_prerequisites(targets_text):
         raise PrerequisiteError(f"Required A72 cores not available: {e}")
 
 
-def resolve_elf_deploy_target(targets_text, apu_mode="primary", apu_core=None):
+def _a72_state_is_busy_for_debug(state: str) -> bool:
+    """True if this A72 is not a good default for loading the debug server (busy / off)."""
+    s = (state or "").strip().lower()
+    return s in ("running", "no power")
+
+
+def _pick_idle_a72_for_debug_server(cores: dict) -> tuple[int, int] | None:
+    """Pick highest-numbered A72 core that is not Running / No Power. Returns (core_num, tar_id) or None."""
+    idle = [
+        (cn, cores[cn]["target_id"], cores[cn].get("state", ""))
+        for cn in cores
+        if not _a72_state_is_busy_for_debug(cores[cn].get("state", ""))
+    ]
+    if not idle:
+        return None
+    idle.sort(key=lambda t: t[0], reverse=True)
+    cn, tid, _st = idle[0]
+    return cn, tid
+
+
+def resolve_elf_deploy_target(
+    targets_text,
+    apu_mode="primary",
+    apu_core=None,
+    *,
+    prefer_idle_debug_apu: bool = True,
+):
     """
     Choose which Cortex-A72 XSDB target receives the debug-server ELF.
 
-    Default: A72 #1 (dual-apu flow; customer on #0 keeps running).
+    - If ``apu_core`` is ``0`` or ``1``, that logical core is used (explicit ``--apu-core``).
+    - If ``apu_core`` is ``None`` and ``prefer_idle_debug_apu`` is True (default), scan ``targets``
+      for an A72 **not** in ``Running`` or ``No Power`` and prefer the **highest** core index
+      (typical dual-A72: customer Running on #0, idle on #1). ``tar`` values (e.g. 6 vs 7) come from
+      the parsed listing, not a hardcoded index.
+    - If no idle core exists, falls back to the default A72 core index (usually #1) with a warning.
+    - If ``prefer_idle_debug_apu`` is False and ``apu_core`` is None, uses that default core without scanning (legacy).
 
-    ``apu_mode`` is reserved for future target-selection policy; only ``apu_core``
-    (default DEFAULT_APU_CORE / 1) selects the core today. Use core #0 with
-    ``resnet_debug_server.elf`` to replace the customer. Core #1 uses
-    ``resnet_debug_server_dual_apu.elf`` (polled-mode GEM RX).
+    ``apu_mode`` is reserved for future policy; only ``apu_core`` and idle scan apply today.
 
     Returns:
         tuple: (logical_core_index, xsdb_target_id, log_line)
@@ -168,25 +197,59 @@ def resolve_elf_deploy_target(targets_text, apu_mode="primary", apu_core=None):
     Raises:
         PrerequisiteError: If the chosen A72 is not in XSDB targets.
     """
-    _ = apu_mode  # not used yet; deploy core is apu_core or DEFAULT_APU_CORE
+    _ = apu_mode
     cores = parse_targets_output(targets_text)
     if not cores:
         raise PrerequisiteError(
             "No Cortex-A72 cores found in XSDB targets. Board may not be booted."
         )
 
-    core = DEFAULT_APU_CORE if apu_core is None else int(apu_core)
+    if apu_core is not None:
+        core = int(apu_core)
+        if core not in cores:
+            raise PrerequisiteError(
+                f"Cortex-A72 #{core} not found in XSDB targets."
+            )
+        tid = cores[core]["target_id"]
+        state = cores[core]["state"]
+        return (
+            core,
+            tid,
+            f"[Orchestrator] Deploy target: A72 #{core} (tar {tid}, current state: {state}; --apu-core)",
+        )
+
+    if prefer_idle_debug_apu:
+        picked = _pick_idle_a72_for_debug_server(cores)
+        if picked is not None:
+            core, tid = picked
+            state = cores[core]["state"]
+            return (
+                core,
+                tid,
+                f"[Orchestrator] Deploy target: A72 #{core} (tar {tid}, state: {state}; "
+                f"idle A72 chosen from targets scan)",
+            )
+        core = DEFAULT_APU_CORE if DEFAULT_APU_CORE in cores else max(cores.keys())
+        tid = cores[core]["target_id"]
+        state = cores[core]["state"]
+        return (
+            core,
+            tid,
+            f"[Orchestrator] Deploy target: A72 #{core} (tar {tid}, state: {state}; "
+            f"[WARN] no idle A72 (all Running or No Power); using fallback core)",
+        )
+
+    core = DEFAULT_APU_CORE if DEFAULT_APU_CORE in cores else min(cores.keys())
     if core not in cores:
         raise PrerequisiteError(
             f"Cortex-A72 #{core} not found in XSDB targets."
         )
-
     tid = cores[core]["target_id"]
     state = cores[core]["state"]
     return (
         core,
         tid,
-        f"[Orchestrator] Deploy target: A72 #{core} (tar {tid}, current state: {state})",
+        f"[Orchestrator] Deploy target: A72 #{core} (tar {tid}, current state: {state}; fixed core, no idle scan)",
     )
 
 
@@ -1155,11 +1218,12 @@ def start_console_monitor(timeout=60, verbose=True):
 def parse_args(args=None):
     """Parse command line arguments for ELF attach on a booted board."""
     parser = argparse.ArgumentParser(
-        description=f"""AIE Debug Attach — load debug-server ELF on Cortex-A72 (default #{DEFAULT_APU_CORE}).
+        description="""AIE Debug Attach — load debug-server ELF on a Cortex-A72.
 
-The board must already be booted. By default the ELF is downloaded to A72 #{DEFAULT_APU_CORE}
-(dual-apu image; customer on #0 is left running). Use --apu-core 0 with the single-core ELF
-to replace the customer on A72 #0.
+The board must already be booted. With ``--apu-core`` omitted, the orchestrator scans ``targets``
+for an A72 that is not Running / No Power (typical dual-apu: customer on #0, idle #1) and uses
+that core's ``tar`` index. Pass ``--apu-core 0`` or ``1`` to force a specific core; use ``0`` with
+the single-core server ELF (replaces the app on that core).
 
 Examples:
   # Full flow: boot board, deploy customer app, attach debug server
@@ -1201,13 +1265,22 @@ Examples:
     apu_group = parser.add_argument_group('APU Core Selection')
     apu_group.add_argument('--apu-mode', choices=['primary', 'free', 'explicit'],
                           default=os.environ.get("APU_DEPLOY_MODE", "primary"),
-                          help='Reserved for future APU selection policy; does not change dow core '
-                               f'today. Use --apu-core to pick 0 or 1 (default {DEFAULT_APU_CORE}).')
-    apu_group.add_argument('--apu-core', type=int, choices=[0, 1],
-                          default=DEFAULT_APU_CORE,
-                          help='Cortex-A72 core for debug-server ELF (default %(default)s). '
-                               'Use 0 with resnet_debug_server.elf (replaces customer). '
-                               'Use 1 (default) with resnet_debug_server_dual_apu.elf.')
+                          help='Reserved for future APU selection policy. Use --apu-core for explicit core.')
+    apu_group.add_argument(
+        '--apu-core',
+        type=int,
+        choices=[0, 1],
+        default=None,
+        help='Force debug-server ELF onto Cortex-A72 #0 or #1. If omitted, the orchestrator scans '
+             '`targets` for an A72 not in Running/No Power (prefers higher core #). '
+             'Use 0 with single-core server ELF; use 1 (or omit) with dual-apu ELF when #1 is idle.',
+    )
+    apu_group.add_argument(
+        '--no-idle-debug-apu',
+        action='store_true',
+        help='When --apu-core is omitted, do not scan for an idle A72; use default core #1 only '
+             '(legacy). Overrides AIEDBG_DEBUG_SERVER_PREFER_IDLE=1.',
+    )
     apu_group.add_argument('--apu-tar', type=int, default=None,
                           help='xsdb tar index for explicit APU selection (legacy)')
 
@@ -1220,10 +1293,10 @@ Examples:
     deploy_group.add_argument('--customer-elf',
                              help='Customer application ELF to load on A72 #0 (dow -force, con). '
                                   'Used with --boot-bin to boot the customer app before attaching '
-                                  'the debug server on A72 #1.')
+                                  'the debug server (idle A72 by default; --apu-core to force).')
     deploy_group.add_argument('--elf',
-                             help='Debug server ELF. Default core is A72 #1 (dual-apu); '
-                                  'use --apu-core 0 for single-core ELF on A72 #0. '
+                             help='Debug server ELF. Default: pick idle A72 from targets (see --apu-core, '
+                                  '--no-idle-debug-apu, env AIEDBG_DEBUG_SERVER_PREFER_IDLE). '
                                   'Build: example/resnet_debug_adapter ./build.sh 2')
     deploy_group.add_argument(
         '--com0-farm-host',
@@ -1336,6 +1409,7 @@ def deploy_debug_server(config):
                 config['initial_targets'],
                 config.get('apu_mode', 'primary'),
                 config.get('apu_core'),
+                prefer_idle_debug_apu=bool(config.get('prefer_idle_debug_apu', True)),
             )
             print(deploy_msg)
         except PrerequisiteError as e:
@@ -1377,7 +1451,7 @@ def deploy_debug_server(config):
                         'elf_replace' if deploy_core == 0 else 'elf_dual_apu'
                     )
                     result['target_core'] = deploy_core
-                    result['customer_preserved'] = deploy_core == 1
+                    result['customer_preserved'] = deploy_core != 0
 
                     print(f"[Orchestrator] Running verification pipeline...")
 
@@ -1456,6 +1530,11 @@ def create_deployment_config(args, targets_output, xsdb_session=None, elf_xsdb_p
     config['xsdb_predow'] = list(getattr(args, 'xsdb_predow', None) or [])
     config['apu_mode'] = getattr(args, 'apu_mode', 'explicit')
     config['apu_core'] = getattr(args, 'apu_core', None)
+    if getattr(args, "no_idle_debug_apu", False):
+        config['prefer_idle_debug_apu'] = False
+    else:
+        raw = (os.environ.get("AIEDBG_DEBUG_SERVER_PREFER_IDLE", "1") or "1").strip().lower()
+        config['prefer_idle_debug_apu'] = raw not in ("0", "false", "no", "off")
 
     return config
 
@@ -1662,6 +1741,8 @@ def main():
         mode_label = "full deploy (boot + customer app + debug server)"
     elif args.apu_core == 0:
         mode_label = "attach (replaces customer on A72 #0)"
+    elif args.apu_core is None:
+        mode_label = "attach (debug server: idle A72 from targets scan; override with --apu-core)"
     else:
         mode_label = f"attach (debug server on A72 #{args.apu_core}; customer on #0 if dual-apu)"
     deployment_info = f"ELF: {args.elf}  (dow path: {elf_xsdb_path})"
@@ -1674,7 +1755,8 @@ def main():
         print(f"  Cust ELF : {args.customer_elf}  (dow path: {customer_elf_path})")
     print(f"  Debug ELF: {deployment_info}")
     print(f"  Board IP : {args.board_ip}")
-    print(f"  APU mode : {args.apu_mode} (core {args.apu_core})"
+    _core_disp = "auto (idle A72)" if args.apu_core is None else str(args.apu_core)
+    print(f"  APU mode : {args.apu_mode} (core {_core_disp})"
           + (f" (tar {args.apu_tar})" if args.apu_tar is not None else ""))
     if farm_host:
         print(f"  Farm host: {farm_host}")
@@ -1936,15 +2018,19 @@ def main():
             print(f"[WARN] Could not start com0 monitor (run from a host with systest-client?): {e}")
 
     # ── Step 5: ELF attach + verification orchestrator ───────────────
-    deploy_core = int(args.apu_core) if args.apu_core is not None else DEFAULT_APU_CORE
-    if deploy_core == 0:
+    if args.apu_core is None:
+        print(
+            "\n[Step 5] Loading debug server (orchestrator picks A72 from `targets`; "
+            "prefers an idle core; override with --apu-core 0|1)..."
+        )
+    elif args.apu_core == 0:
         print(
             "\n[Step 5] Loading debug server on A72 #0 "
             "(replaces the image already running on that core)..."
         )
     else:
         print(
-            f"\n[Step 5] Loading debug server on A72 #{deploy_core}; "
+            f"\n[Step 5] Loading debug server on A72 #{args.apu_core}; "
             "customer on A72 #0 unchanged..."
         )
     xsdb_engine = second_xsdb_child if second_xsdb_child is not None else child
