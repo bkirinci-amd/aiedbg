@@ -40,16 +40,19 @@ Run from your **aiedbg** clone. Replace `muscaria18`, `vek280-4`, and paths with
 
 ### Full deploy
 
-Typical layout: BOOT + customer on A72 #0, TCP debug server on A72 #1. .
+Typical layout: **console 1** runs `device program` (BOOT) on the machine where you start `aiedbg-deploy`; **console 2** runs on a second farm host (`export AIEDBG_COM0_HOST=muscaria17` or `AIEDBG_SECOND_CLIENT_HOST`) via `ssh` → `systest-client` → `xsdb` → `conn` → `tar` / `rst` / `dow` customer ELF → `con`, then the same console-2 XSDB session loads the TCP debug server ELF. `--com0-seconds` is a post–customer-`con` settle wait on console 2 (use a separate serial session if you need PS UART).
 
 ```bash
 cd /path/to/aiedbg
-export AIEDBG_COM0_HOST=muscaria18
-aiedbg-deploy --board vek280-4 \
+export AIEDBG_COM0_HOST=muscaria17
+aiedbg-deploy --board vek280-3 \
   --boot-bin ~/Vek280BOOT.BIN \
   --customer-elf ~/vek280.elf \
   --com0-seconds 25
 ```
+
+Omit the env var to use a **single** XSDB session on console 1 for both BOOT and customer (then debug server on that same session).
+
 ---
 
 ## Run

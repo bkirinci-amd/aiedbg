@@ -289,14 +289,15 @@ def main() -> int:
         "--com0-farm-host",
         default=None,
         metavar="HOST",
-        help="With --boot-bin: forward to aie_debug_attach for parallel PS UART ($AIEDBG_COM0_HOST if unset).",
+        help="With --boot-bin: console-2 farm host for second XSDB (SSH → systest-client → xsdb); "
+        "forwarded to aie_debug_attach. $AIEDBG_SECOND_CLIENT_HOST or $AIEDBG_COM0_HOST if unset.",
     )
     p.add_argument(
         "--com0-seconds",
         type=float,
         default=20.0,
         metavar="SEC",
-        help="UART capture seconds after `con` when COM0 host is set (default %(default)s).",
+        help="When console 2 is used: settle seconds after customer `con` there (default %(default)s).",
     )
     p.add_argument(
         "--com0-user",
@@ -307,7 +308,7 @@ def main() -> int:
     p.add_argument(
         "--com0-live",
         action="store_true",
-        help="Stream parallel COM0 during capture (passed to aie_debug_attach).",
+        help="Stream console-2 XSDB over SSH during second-console load (passed to aie_debug_attach).",
     )
     args = p.parse_args()
     return run_deploy(args)

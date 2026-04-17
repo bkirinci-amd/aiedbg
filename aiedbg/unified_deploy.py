@@ -7,7 +7,7 @@ Usage:
   aiedbg-deploy --board vek280-4 --boot-bin ~/b.BIN --customer-elf ~/app.elf
       → full deploy (BOOT + customer + TCP debug server on A72 #1).
   aiedbg-deploy --customer-only --board vek280-4 --boot-bin ... --customer-elf ...
-      → customer only (two-console XSDB + COM0 style, no debug-server ELF).
+      → customer only (optional two-console XSDB on a second farm host; no debug-server ELF).
 
 See: README.md (full deploy), buildfromsrc.md (customer-only boot), ``scripts/lab_deploy_cli.py``,
 ``scripts/deploy_customer_lab.py``.
@@ -137,15 +137,15 @@ def main() -> int:
         "--com0-farm-host",
         default=None,
         metavar="HOST",
-        help="Parallel COM0 (SSH → systest-client → connect com0): with --customer-only, or full deploy "
-        "with BOOT + customer. Or set AIEDBG_COM0_HOST.",
+        help="Console 2 farm host: SSH → systest-client → xsdb → load customer ELF (with --customer-only "
+        "or full deploy + BOOT). Env: AIEDBG_SECOND_CLIENT_HOST or legacy AIEDBG_COM0_HOST.",
     )
     p.add_argument(
         "--com0-seconds",
         type=float,
         default=20.0,
         metavar="SEC",
-        help="UART capture seconds after `con` when a COM0 host is set (default 20).",
+        help="When console 2 is used: settle seconds after customer `con` on that XSDB (default 20).",
     )
     p.add_argument(
         "--com0-user",
@@ -156,7 +156,7 @@ def main() -> int:
     p.add_argument(
         "--com0-live",
         action="store_true",
-        help="Stream UART during COM0 capture (default: buffer and print after the wait).",
+        help="Stream console 2 XSDB (ssh session) to stdout during the second-console load.",
     )
     args = p.parse_args()
 

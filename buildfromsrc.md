@@ -41,14 +41,16 @@ From your **aiedbg** clone:
 
 ```bash
 cd /path/to/aiedbg
-export AIEDBG_COM0_HOST=muscaria18
-aiedbg-deploy --customer-only --board vek280-4 \
+export AIEDBG_COM0_HOST=muscaria17
+aiedbg-deploy --customer-only --board vek280-3 \
   --boot-bin ~/Vek280BOOT.BIN \
   --customer-elf ~/vek280.elf \
   --com0-seconds 25
 ```
 
-**Expected outcome:** The script finishes without any XSDB failure markers and you see "Test Passed"
+**Two-console XSDB:** With the env var set, console 1 only runs `device program` (BOOT); console 2 (`ssh` to the farm host) runs `systest-client` → `xsdb` and loads the customer ELF. Use a **serial** session separately if you need to read "Test Passed" on UART—the script does not open `connect com0`.
+
+**Expected outcome:** The script finishes without any XSDB failure markers; confirm the app on UART or your usual checks.
 
 
 ### 2.4 Next steps: [README.md — Full deploy (example/testkernel with gr.run(1) commented out)](README.md#readme-full-deploy-hang-lab-testkernel) and [Run](README.md#run) to run the hang-lab full deploy on the board and try the CLI.
@@ -78,7 +80,7 @@ cp /path/to/aiebaremetal/example/testkernel/build/Vek280BOOT.BIN ~/
 ### 3.3 Deploy application to board
 
 Use the same **customer-only** flow as in [section 2.2](#22-deploy-application-to-board). 
-**Expected outcome:** The ELF runs but the graph never starts because `gr.run(1)` is commented out, no "Test passed message" as `gr.wait()` may hang after `con`. COM0 may show little forward progress or stall where the graph should have started.
+**Expected outcome:** The ELF runs but the graph never starts because `gr.run(1)` is commented out; `gr.wait()` may hang after `con` and you may not see "Test Passed" on UART until you attach a serial console.
 
 ### 3.4 Next steps: Go to [README.md — Full deploy (hang lab)](README.md#readme-full-deploy-hang-lab-testkernel), then [Debugging with AI agents](README.md#debugging-with-ai-agents), to deploy and investigate with the AI agent.
 
