@@ -36,34 +36,39 @@ Go to: [buildfromsrc.md — section 2](buildfromsrc.md#2-example-application-tes
 
 ## Deploy debugger (working testkernel example)
 
-Run from your **aiedbg** clone. Replace `muscaria18`, `vek280-4`, and paths with your farm host, systest board, and aiebaremetal artifacts as needed.
+Run from your **aiedbg** clone on a host where `/proj/systest/bin/systest` works. Use any systest board name your site assigns (e.g. `vek280-3`, `vek280-4`, `vek280-5`); `--board-type` defaults to `vek280` for `cluster-ping`.
 
 ### Reproduce (BOOT + customer)
 
 **Console 1** (where you run `aiedbg-deploy`): `systest` → power → `xsdb` → `conn` → `tar` (program target, default 11 from `AIEDBG_XSDB_PROGRAM_TAR`) → `device program` BOOT.BIN.
 
-**Console 2** (optional): set `export AIEDBG_COM0_HOST=muscaria17` or `AIEDBG_SECOND_CLIENT_HOST` so a second farm host runs `ssh` → `systest-client` → `xsdb` → `conn` → `tar` (customer APU, default 6 from `AIEDBG_XSDB_CUSTOMER_TAR`) → `rst -proc` → `dow -force` customer ELF → `con`. That session is **only** for the customer app — it is closed afterward; there is **no** debug-server ELF in this command.
+**Console 2** (two XSDB sessions): by default the script runs `cluster-ping BOARDTYPE` (same as `--board-type`, default `vek280`), finds the row for your `--board`, and uses that **farm hostname** for `ssh` → `systest-client` → `xsdb` → `conn` → `tar` (customer APU, default 6 from `AIEDBG_XSDB_CUSTOMER_TAR`) → `rst -proc` → `dow -force` customer ELF → `con`. You do **not** need `export AIEDBG_COM0_HOST=...` unless console 2 must be a *different* host than cluster-ping reports — then set `AIEDBG_COM0_HOST` / `AIEDBG_SECOND_CLIENT_HOST` or `--com0-farm-host`. To force a **single** XSDB session on console 1 only, set `AIEDBG_COM0_NO_CLUSTER_DEFAULT=1`. That console-2 session is only for the customer app and is closed afterward (no debug ELF in this command).
 
 ```bash
 cd /path/to/aiedbg
-export AIEDBG_COM0_HOST=muscaria17
 aiedbg-deploy --board vek280-3 \
   --boot-bin ~/Vek280BOOT.BIN \
   --customer-elf ~/vek280.elf \
   --com0-seconds 25
 ```
 
-Omit the env var to run BOOT and customer from the **same** XSDB session on console 1. `--com0-seconds` is the post–customer-`con` settle wait when console 2 is used.
+Customer-only boot (same board naming and cluster-ping default for console 2):
+
+```bash
+aiedbg-deploy --customer-only --board vek280-4 --boot-bin ~/Vek280BOOT.BIN --customer-elf ~/app.elf
+```
+
+`--com0-seconds` is the post–customer-`con` settle wait when console 2 is used.
 
 ### Attach debug server (idle APU)
 
-After the board is up with the customer app, load the TCP debug server on an **idle** Cortex-A72 (the tool reads `targets` and picks a core that is not `Running` / `No Power`, so the `tar` index is whatever XSDB lists — e.g. 7, not hardcoded):
+After the board is up with the customer app, attach the TCP debug server (any `vek280-N` board name your site uses):
 
 ```bash
 aiedbg-deploy --board vek280-3
 ```
 
-Override core with `aiedbg-deploy --board vek280-3 --apu-core 1` if needed. Register traffic uses **TCP :5555** (`python3 -m aiedbg`, or `resnet_binary_client.py`), not XSDB for every peek.
+The script picks an **idle** Cortex-A72 from `targets` (not a hardcoded `tar`). Override core with `--apu-core 0|1` if needed. Register traffic uses **TCP :5555** (`python3 -m aiedbg`, or `resnet_binary_client.py`), not XSDB for every peek.
 
 ---
 

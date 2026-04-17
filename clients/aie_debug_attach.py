@@ -1319,8 +1319,10 @@ Examples:
         '--com0-farm-host',
         default=None,
         metavar='HOST',
-        help='With --boot-bin: farm host for console 2 — SSH → systest-client → xsdb → load customer ELF '
-             '(same as deploy_customer_lab). Env: AIEDBG_SECOND_CLIENT_HOST or legacy AIEDBG_COM0_HOST.',
+        help='With --boot-bin: farm host for console 2 — SSH → systest-client → xsdb → load customer ELF. '
+             'If omitted, uses the same host as cluster-ping for --board (see --board-type). '
+             'Override: AIEDBG_SECOND_CLIENT_HOST or AIEDBG_COM0_HOST; disable auto: '
+             'AIEDBG_COM0_NO_CLUSTER_DEFAULT=1 (single XSDB on console 1).',
     )
     deploy_group.add_argument(
         '--com0-seconds',
@@ -1886,11 +1888,34 @@ def main():
         _append_xsdb_buf(xsdb_buf, "xsdb% device program …", child, skip_if_empty=True)
         time.sleep(3)
 
+        farm_for_console2 = ""
+        if os.environ.get("AIEDBG_COM0_NO_CLUSTER_DEFAULT", "").strip().lower() not in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        ):
+            farm_for_console2 = (lookup_farm_host(args.board_type, boardname) or "") if boardname else ""
+
         second_host = (
             (getattr(args, "com0_farm_host", None) or "").strip()
             or os.environ.get("AIEDBG_SECOND_CLIENT_HOST", "").strip()
             or os.environ.get("AIEDBG_COM0_HOST", "").strip()
+            or farm_for_console2
         )
+        if (
+            second_host
+            and farm_for_console2
+            and second_host == farm_for_console2
+            and not (getattr(args, "com0_farm_host", None) or "").strip()
+            and not os.environ.get("AIEDBG_SECOND_CLIENT_HOST", "").strip()
+            and not os.environ.get("AIEDBG_COM0_HOST", "").strip()
+        ):
+            print(
+                f"[Console 2] cluster-ping ({args.board_type}) -> using farm host {second_host!r} "
+                f"for second XSDB (override: --com0-farm-host or AIEDBG_COM0_HOST).",
+                flush=True,
+            )
         com0_capture_seconds = float(getattr(args, "com0_seconds", 20.0) or 20.0)
         com0_ssh_user = (
             (getattr(args, "com0_user", None) or "").strip()
@@ -1959,8 +1984,8 @@ def main():
             time.sleep(3)
             if not second_host:
                 print(
-                    "[Note] For the two-XSDB lab flow, set --com0-farm-host or AIEDBG_COM0_HOST / "
-                    "AIEDBG_SECOND_CLIENT_HOST to the second machine (e.g. muscaria17).",
+                    "[Note] Console 2 was not used (no cluster-ping farm row for this board, or "
+                    "AIEDBG_COM0_NO_CLUSTER_DEFAULT=1). Customer loaded on console 1 only.",
                     flush=True,
                 )
 

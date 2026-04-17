@@ -9,8 +9,9 @@ Usage: ``aiedbg [--json] [-t baremetal://HOST[:PORT]] {tile,scan,reg,mem} ...``
 
 Farm XSDB / BOOT / ELF load is *not* here — use ``aiedbg-deploy`` (README.md): reproduce with ``--boot-bin`` +
 ``--customer-elf``; attach TCP debug server with ``--board`` alone; customer-only is ``aiedbg-deploy --customer-only``
-(**buildfromsrc.md** §2). Optional second-console XSDB (``--com0-*`` / ``AIEDBG_COM0_HOST`` / ``AIEDBG_SECOND_CLIENT_HOST``)
-is for BOOT + customer only (not for loading the debug ELF on console 2).
+(**buildfromsrc.md** §2). Optional second-console XSDB (``--com0-*``) is for BOOT + customer only; if unset, the farm host
+defaults from ``cluster-ping`` for ``--board`` (override with ``AIEDBG_COM0_HOST`` when console 2
+must differ).
 
 Spec: docs/aie-debug-framework/aiedbg-cli-spec.md
 """

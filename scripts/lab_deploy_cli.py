@@ -289,7 +289,7 @@ def main() -> int:
         default=None,
         metavar="HOST",
         help="With --boot-bin: console-2 farm host for second XSDB (SSH → systest-client → xsdb); "
-        "forwarded to aie_debug_attach. $AIEDBG_SECOND_CLIENT_HOST or $AIEDBG_COM0_HOST if unset.",
+        "forwarded to aie_debug_attach. If unset, console 2 farm defaults from cluster-ping for --board.",
     )
     p.add_argument(
         "--com0-seconds",

@@ -27,6 +27,35 @@ import shutil
 import sys
 import time
 
+def lookup_farm_host_for_board(board_type: str, boardname: str) -> str:
+    """Return the farm hostname for ``boardname`` from ``cluster-ping BOARDTYPE`` (column 2), or ""."""
+    if os.environ.get("AIEDBG_COM0_NO_CLUSTER_DEFAULT", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    ):
+        return ""
+    bt = (board_type or "vek280").strip()
+    bn = (boardname or "").strip()
+    if not bn:
+        return ""
+    try:
+        result = subprocess.run(
+            ["/proj/systest/bin/cluster-ping", bt],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    except Exception:
+        return ""
+    for line in (result.stdout or "").splitlines():
+        parts = line.strip().split()
+        if len(parts) >= 2 and parts[0] == bn:
+            return parts[1].strip()
+    return ""
+
+
 try:
     import pexpect
 except ImportError:
@@ -223,12 +252,18 @@ def cleanup_systest_session(child, board_prompt: str) -> None:
         pass
 
 
-def resolve_second_client_host(cli_host: str | None) -> str:
-    """Farm host for console 2 (second XSDB). Precedence: CLI, AIEDBG_SECOND_CLIENT_HOST, AIEDBG_COM0_HOST."""
+def resolve_second_client_host(cli_host: str | None, farm_default: str | None = None) -> str:
+    """Farm host for console 2 (second XSDB).
+
+    Precedence: ``--com0-farm-host``, ``AIEDBG_SECOND_CLIENT_HOST``, ``AIEDBG_COM0_HOST``,
+    then ``farm_default`` (typically cluster-ping for ``--board``). Set
+    ``AIEDBG_COM0_NO_CLUSTER_DEFAULT=1`` to skip the cluster-ping default.
+    """
     return (
         (cli_host or "").strip()
         or os.environ.get("AIEDBG_SECOND_CLIENT_HOST", "").strip()
         or os.environ.get("AIEDBG_COM0_HOST", "").strip()
+        or (farm_default or "").strip()
     )
 
 
@@ -364,6 +399,11 @@ def main() -> int:
     )
     p.add_argument("--board", required=True, help="Systest board name (e.g. vek280-4)")
     p.add_argument(
+        "--board-type",
+        default=os.environ.get("BOARDTYPE", "vek280"),
+        help="Board type for cluster-ping when inferring console-2 farm host (default: %(default)s)",
+    )
+    p.add_argument(
         "--boot-bin",
         required=True,
         help="Boot/PDI image for device program (e.g. testkernel.BIN)",
@@ -401,8 +441,10 @@ def main() -> int:
         "--com0-farm-host",
         default=None,
         metavar="HOST",
-        help="Console 2 farm host: SSH here → systest-client → xsdb → load customer ELF (lab two-XSDB flow). "
-        "Legacy env names: AIEDBG_COM0_HOST, or AIEDBG_SECOND_CLIENT_HOST. Requires passwordless SSH.",
+        help="Console 2 farm host: SSH here → systest-client → xsdb → load customer ELF. "
+        "If omitted, same host as ``/proj/systest/bin/cluster-ping --board-type`` for this board "
+        "(override with AIEDBG_COM0_HOST / AIEDBG_SECOND_CLIENT_HOST, or AIEDBG_COM0_NO_CLUSTER_DEFAULT=1 "
+        "to use a single XSDB session on console 1). Requires passwordless SSH.",
     )
     p.add_argument(
         "--com0-seconds",
@@ -426,6 +468,7 @@ def main() -> int:
     args = p.parse_args()
 
     boardname = args.board.strip()
+    farm_from_ping = lookup_farm_host_for_board(args.board_type, boardname)
     boot_local = os.path.abspath(os.path.expanduser(args.boot_bin))
     elf_local = os.path.abspath(os.path.expanduser(args.customer_elf))
     if not os.path.isfile(boot_local):
@@ -501,7 +544,16 @@ def main() -> int:
         _fail("systest failed before board prompt", show_manual=True, child_obj=child)
         return 1
 
-    second_host = resolve_second_client_host(args.com0_farm_host)
+    second_host = resolve_second_client_host(args.com0_farm_host, farm_from_ping)
+    if second_host == farm_from_ping and farm_from_ping and not (args.com0_farm_host or "").strip():
+        if not os.environ.get("AIEDBG_SECOND_CLIENT_HOST", "").strip() and not os.environ.get(
+            "AIEDBG_COM0_HOST", ""
+        ).strip():
+            print(
+                f"[Console 2] cluster-ping ({args.board_type}) -> using farm host {second_host!r} "
+                f"for second XSDB (override: --com0-farm-host or AIEDBG_COM0_HOST).",
+                flush=True,
+            )
     child2: pexpect.spawn | None = None
     xsdb_log2: list[str] = []
 

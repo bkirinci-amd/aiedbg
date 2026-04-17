@@ -45,6 +45,7 @@ def _run_customer_lab(
     boot_bin: Path,
     customer_elf: Path,
     *,
+    board_type: str = "vek280",
     com0_farm_host: str | None = None,
     com0_seconds: float = 20.0,
     com0_user: str | None = None,
@@ -66,14 +67,17 @@ def _run_customer_lab(
             "deploy_customer_lab.py",
             "--board",
             board,
+            "--board-type",
+            (board_type or "vek280").strip(),
             "--boot-bin",
             str(boot_bin.expanduser().resolve()),
             "--customer-elf",
             str(customer_elf.expanduser().resolve()),
+            "--com0-seconds",
+            str(com0_seconds),
         ]
         if com0_farm_host:
             argv.extend(["--com0-farm-host", com0_farm_host.strip()])
-            argv.extend(["--com0-seconds", str(com0_seconds)])
         if com0_user:
             argv.extend(["--com0-user", com0_user.strip()])
         if com0_live:
@@ -150,8 +154,9 @@ def main() -> int:
         "--com0-farm-host",
         default=None,
         metavar="HOST",
-        help="Console 2 farm host: SSH → systest-client → xsdb → load customer ELF (with --boot-bin). "
-        "Env: AIEDBG_SECOND_CLIENT_HOST or legacy AIEDBG_COM0_HOST.",
+        help="Console 2 farm host for customer XSDB (with --boot-bin). If omitted, cluster-ping for "
+        "--board supplies the default farm. Env: AIEDBG_SECOND_CLIENT_HOST or AIEDBG_COM0_HOST; "
+        "AIEDBG_COM0_NO_CLUSTER_DEFAULT=1 skips that default.",
     )
     p.add_argument(
         "--com0-seconds",
@@ -181,6 +186,7 @@ def main() -> int:
             args.board.strip(),
             args.boot_bin,
             args.customer_elf,
+            board_type=args.board_type,
             com0_farm_host=args.com0_farm_host,
             com0_seconds=args.com0_seconds,
             com0_user=args.com0_user,
