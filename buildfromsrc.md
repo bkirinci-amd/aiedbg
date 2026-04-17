@@ -37,23 +37,28 @@ cp /path/to/aiebaremetal/example/testkernel/build/Vek280BOOT.BIN ~/
 
 ### 2.2 Deploy application to board
 
-From your **aiedbg** clone:
+From your **aiedbg** clone (any systest board name your site uses, e.g. `vek280-3`, `vek280-4`):
 
 ```bash
 cd /path/to/aiedbg
-export AIEDBG_COM0_HOST=muscaria17
 aiedbg-deploy --customer-only --board vek280-3 \
   --boot-bin ~/Vek280BOOT.BIN \
   --customer-elf ~/vek280.elf \
   --com0-seconds 25
 ```
 
-**Two-console XSDB:** With the env var set, console 1 only runs `device program` (BOOT); console 2 (`ssh` to the farm host) runs `systest-client` → `xsdb` and loads the customer ELF. Use a **serial** session separately if you need to read "Test Passed" on UART—the script does not open `connect com0`.
+**Two-console XSDB (optional):** You do **not** need `export AIEDBG_COM0_HOST=...` by default. The script runs `/proj/systest/bin/cluster-ping BOARDTYPE` (default board type `vek280`, override with `--board-type` on `deploy_customer_lab.py` or match `aiedbg-deploy --board-type`) and uses the **farm hostname** in that board’s row for console 2: `ssh` → `systest-client` → `xsdb` → customer `dow` / `con`. Override with `--com0-farm-host` or `AIEDBG_COM0_HOST` / `AIEDBG_SECOND_CLIENT_HOST` if console 2 must be a different host than cluster-ping reports. Set `AIEDBG_COM0_NO_CLUSTER_DEFAULT=1` to skip console 2 and load the customer ELF on console 1 only.
 
-**Expected outcome:** The script finishes without any XSDB failure markers; confirm the app on UART or your usual checks.
+Console 1 runs `device program` (BOOT) when two sessions are used. Use a **serial** session separately if you need UART banners—the script does not open `connect com0`.
 
+**Expected outcome:** The script finishes without XSDB failure markers; confirm the app on UART or your usual checks.
 
-### 2.4 Next steps: [README.md — Full deploy (example/testkernel with gr.run(1) commented out)](README.md#readme-full-deploy-hang-lab-testkernel) and [Run](README.md#run) to run the hang-lab full deploy on the board and try the CLI.
+**TCP debug server:** Customer-only does **not** load `resnet_debug_server_*.elf`. After the board is up, run attach-only from [README.md — Deploy debugger](README.md#deploy-debugger-working-testkernel-example) (`aiedbg-deploy --board …` without `--boot-bin`).
+
+### 2.4 Next steps
+
+- **Hang lab / AI workflow:** [README.md — Hang lab reproduce then attach](README.md#hang-lab-reproduce-then-attach) and [Run](README.md#run).
+- **General flow:** [README.md — Deploy debugger](README.md#deploy-debugger-working-testkernel-example) (reproduce → attach → `python3 -m aiedbg`).
 
 ---
 
@@ -82,7 +87,9 @@ cp /path/to/aiebaremetal/example/testkernel/build/Vek280BOOT.BIN ~/
 Use the same **customer-only** flow as in [section 2.2](#22-deploy-application-to-board). 
 **Expected outcome:** The ELF runs but the graph never starts because `gr.run(1)` is commented out; `gr.wait()` may hang after `con` and you may not see "Test Passed" on UART until you attach a serial console.
 
-### 3.4 Next steps: Go to [README.md — Full deploy (hang lab)](README.md#readme-full-deploy-hang-lab-testkernel), then [Debugging with AI agents](README.md#debugging-with-ai-agents), to deploy and investigate with the AI agent.
+### 3.4 Next steps
+
+Go to [README.md — Hang lab reproduce then attach](README.md#hang-lab-reproduce-then-attach), then [Debugging with AI agents](README.md#debugging-with-ai-agents), after **attach-only** has brought up TCP **:5555**.
 
 ---
 

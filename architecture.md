@@ -10,12 +10,12 @@ Two phases, in order:
 
 | Phase | Mechanism | Purpose |
 |--------|-----------|---------|
-| Deploy | `aiedbg-deploy` → systest + XSDB/JTAG | Full: console 1 `device program` BOOT; optional **console 2** on another farm host (`AIEDBG_COM0_HOST` / `AIEDBG_SECOND_CLIENT_HOST`) loads customer then debug-server ELF over a second XSDB; verify `:5555`. Customer-only: `deploy_customer_lab.py` (no server ELF). Farm host for SSH ping/TCP checks is resolved from `--board` via cluster-ping. See *Two-console XSDB* below. |
+| Deploy | `aiedbg-deploy` → systest + XSDB/JTAG | **Reproduce** (`--boot-bin` + `--customer-elf`, with or without `--customer-only`): console 1 `device program` BOOT; optional **console 2** loads **customer ELF only** over a second XSDB (`ssh` → `systest-client` → `xsdb`). Console 2’s farm host defaults from **`cluster-ping`** for `--board` unless `AIEDBG_COM0_HOST` / `AIEDBG_SECOND_CLIENT_HOST` / `--com0-farm-host` override; `AIEDBG_COM0_NO_CLUSTER_DEFAULT=1` forces a single XSDB session. **Attach-only** (`--board` without BOOT args): debug-server **`dow`** on **console 1** XSDB on an **idle** A72 from `targets`, then verify `:5555`. Farm host for SSH ping/TCP checks is resolved from `--board` via cluster-ping. See *Two-console XSDB* below. |
 | Run | `python3 -m aiedbg` or `resnet_binary_client.py` | TCP to the board IPv4 from a host that can reach it (often the farm after `ssh`). Register and tile memory I/O—this path is not JTAG. |
 
 **Rule of thumb:** JTAG loads and controls cores; Ethernet `:5555` is what you use for interactive AIE state inspection.
 
-**Two-console XSDB:** **`aiedbg-deploy`** accepts **`AIEDBG_COM0_HOST`** (legacy name) / **`AIEDBG_SECOND_CLIENT_HOST`**, **`--com0-farm-host`**, **`--com0-seconds`**, **`--com0-user`**, **`--com0-live`**: **`--customer-only`** → **`deploy_customer_lab.py`** (console 1 BOOT transcript, then console 2 XSDB transcript); **full deploy** → **`aie_debug_attach.py`** (console 2 transcript after device program, before **Step 3** `targets`; debug server **`dow`** runs on the **same** console-2 XSDB session). **`--com0-seconds`** waits after customer **`con`** on console 2 (settle; PS UART is a separate `connect com0` if needed). **`--com0-live`** streams the SSH/XSDB child to stdout during the console-2 load.
+**Two-console XSDB:** **`aiedbg-deploy`** accepts **`--com0-farm-host`**, **`AIEDBG_COM0_HOST`** (legacy) / **`AIEDBG_SECOND_CLIENT_HOST`**, **`--com0-seconds`**, **`--com0-user`**, **`--com0-live`**. **`--customer-only`** → **`deploy_customer_lab.py`**: console 1 BOOT, then optional console 2 **customer** load only. **Reproduce** (same BOOT + customer path via **`aie_debug_attach.py`** / **`lab_deploy_cli.py`**): same split—console 2 is **closed** after customer `con`; there is **no** debug-server ELF in that run. **Attach-only** uses **console 1** only for debug-server `dow`. **`--com0-seconds`** waits after customer **`con`** on console 2 when used. **`--com0-live`** streams the console-2 SSH/XSDB child when used.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
@@ -52,10 +52,10 @@ The `Board IP : …` line in the deploy banner is host-only: post-deploy ping/TC
 
 | Piece | Role |
 |--------|------|
-| `aiedbg-deploy` | `aiedbg/unified_deploy.py` — `--board`, `--boot-bin`, `--customer-elf`. Default: `scripts/lab_deploy_cli.py` → subprocess `clients/aie_debug_attach.py` (full load + `:5555` check). `--customer-only`: in-process `scripts/deploy_customer_lab.py` (BOOT + customer; optional second XSDB on another host). |
-| `lab_deploy_cli.py` | Resolves default server `--elf` from `release/` or `example/resnet_debug_adapter/`; builds `aie_debug_attach.py` argv (`--boot-bin`, `--customer-elf`, `--board-ip`, optional **`--com0-*`**, …). |
-| `scripts/deploy_customer_lab.py` | Customer-only: console 1 systest/XSDB for `device program`; optional **console 2** `ssh` → `systest-client` → `xsdb` → customer `dow`/`con`; **`--com0-seconds`** settle after console-2 `con`. |
-| `clients/aie_debug_attach.py` | Full deploy: same split when **`--com0-farm-host`** / env is set—debug-server **`dow`** uses the console-2 XSDB session. **Step 5b** `targets` refresh uses that session when present. Local **`--com0-live`** UART monitor after attach is skipped when **`--com0-live`** already streamed console 2. Copies `resnet_binary_client.py` to `~/` on the farm when used. |
+| `aiedbg-deploy` | `aiedbg/unified_deploy.py` — **`--board`** alone → attach-only (default `--elf` via `lab_deploy_cli.py`). **`--boot-bin`** + **`--customer-elf`** → reproduce (BOOT + customer, no debug ELF in same run). **`--customer-only`** → `deploy_customer_lab.py` only. |
+| `lab_deploy_cli.py` | Attach-only: resolves default **`--elf`** from `release/` or `example/resnet_debug_adapter/`. Reproduce: invokes `aie_debug_attach.py` **without** `--elf`; optional **`--com0-*`**. |
+| `scripts/deploy_customer_lab.py` | Console 1 `device program`; optional **console 2** customer `dow`/`con` (farm host from **`cluster-ping`** row for `--board` unless overridden). **`--board-type`** for cluster-ping (default `vek280`). |
+| `clients/aie_debug_attach.py` | Reproduce: BOOT + customer; closes console 2 after customer load; exits **before** debug-server attach. Attach-only: systest/XSDB on console 1; idle A72 from `targets` for **`dow`**; **Step 5b** `targets` refresh on console 1. **`--com0-live`** without reproduce starts optional UART monitor. Copies `resnet_binary_client.py` to `~/` when used. |
 
 The pip wheel ships Python and scripts; prebuilt `release/*.elf` files are often not in the wheel—deploy from a clone that has `release/` or pass `--elf`.
 
@@ -68,13 +68,14 @@ From host install through JTAG load to TCP debugging.
 | Step | Stage | What happens |
 |------|-------|----------------|
 | 1 | Install (host) | `aiedbg`, `aiedbg-deploy`, Python deps. No board. |
-| 2a | Debug-server ELF | Artifact `resnet_debug_server_dual_apu.elf` from `example/resnet_debug_adapter/` (`main.c`: lwIP, static IP default `10.10.70.10`; `src/debug_server.c`: `tcp_listen` on 5555) plus shared `example/aie_lwip_debug_server/src/` (XAie handlers). Loaded with `dow` on A72 #1 after a full deploy. |
-| 2b | Customer BOOT + ELF | Reference flow: `example/testkernel` with `-bootgen` → `build/Vek280BOOT.BIN` + `vek280.elf`. These images go on A72 #0 plus BOOT via `device program`. |
-| 2c | Customer-only (optional) | `aiedbg-deploy --customer-only` → `deploy_customer_lab.py`: XSDB BOOT + customer only (no server ELF). UART-first bring-up or before a full deploy. |
-| 3 | Full deploy | `aie_debug_attach.py`: systest + XSDB—`device program` BOOT on console 1; optional **console 2** loads customer then server ELF (`dow`/`con` on #1). Buffered XSDB is flushed; **Step 3** TCL `targets`; **Step 5** verification. **Step 5b** (after success): `targets` snapshot again for A72 #0/#1. On A72 #1: lwIP and TCP `:5555`. `--board-ip` / `AIEDBG_BOARD_IP` (default `10.10.70.10`) is host-side for ping/TCP checks only—not NIC configuration. |
-| 4 | TCP debug | `aiedbg` or `resnet_binary_client.py` to `board_ip:5555` after the server is listening (step 3). |
+| 2a | Debug-server ELF | Artifact `resnet_debug_server_dual_apu.elf` from `example/resnet_debug_adapter/` (`main.c`: lwIP, static IP default `10.10.70.10`; `src/debug_server.c`: `tcp_listen` on 5555) plus shared `example/aie_lwip_debug_server/src/` (XAie handlers). Loaded with `dow` on an **idle** A72 (from `targets`) during **attach-only**, or on the core you force with `--apu-core`. |
+| 2b | Customer BOOT + ELF | Reference flow: `example/testkernel` with `-bootgen` → `build/Vek280BOOT.BIN` + `vek280.elf`. BOOT via `device program`; customer on A72 #0 via XSDB `dow`/`con`. |
+| 2c | Customer-only (optional) | `aiedbg-deploy --customer-only` → `deploy_customer_lab.py`: BOOT + customer only (no server ELF). |
+| 3 | Reproduce | `aie_debug_attach.py` with `--boot-bin` + `--customer-elf`: power, BOOT, customer (optional console 2 **customer only**); **no** debug-server ELF; script exits after customer is up. |
+| 3b | Attach-only | `aie_debug_attach.py` with `--elf` + `--board` (no BOOT in same run): **Step 3** TCL `targets`; **Step 4** running-app check; **Step 5** `dow` debug server on idle A72; verification to `:5555`. **Step 5b**: `targets` refresh on console 1. `--board-ip` / `AIEDBG_BOARD_IP` (default `10.10.70.10`) is host-side for ping/TCP checks only—not NIC configuration. |
+| 4 | TCP debug | `aiedbg` or `resnet_binary_client.py` to `board_ip:5555` after attach-only (step 3b). |
 
-**Summary:** Steps 2a–2b produce binaries; 2c (optional) or 3 loads over JTAG; 4 is TCP to the server on A72 #1 after a full deploy.
+**Summary:** Steps 2a–2b produce binaries; 2c or **3** loads BOOT + customer over JTAG; **3b** loads the server ELF; **4** is TCP to the server after **3b**.
 
 ---
 
@@ -140,7 +141,7 @@ Built from the aiebaremetal tree via `example/resnet_debug_adapter/build.sh` / `
 aiedbg/
 ├── aiedbg/              aiedbg_ai_agent.md (AI agent playbook), __main__.py, baremetal.py, tile_map.py, core_status.py, unified_deploy.py
 ├── scripts/
-│   ├── lab_deploy_cli.py       # full deploy driver → aie_debug_attach.py
+│   ├── lab_deploy_cli.py       # attach + reproduce driver → aie_debug_attach.py
 │   └── deploy_customer_lab.py # customer-only + optional console-2 XSDB
 ├── clients/             aie_debug_attach.py, resnet_binary_client.py
 ├── release/             prebuilt server ELF(s) (not always in pip wheel — use clone)

@@ -31,12 +31,12 @@ aiedbg-deploy --help
 ---
 ## Setup Example Application (working testkernel example)
 
-Go to: [buildfromsrc.md — section 2](buildfromsrc.md#2-example-application-testkernel-vek280) for build and deploy steps.
+Go to: [buildfromsrc.md — section 2](buildfromsrc.md#2-example-application-testkernel-vek280) for build and customer-only / reproduce deploy steps; use [Deploy debugger](#deploy-debugger-working-testkernel-example) here for the full README flow (reproduce → attach → TCP).
 
 
 ## Deploy debugger (working testkernel example)
 
-Run from your **aiedbg** clone on a host where `/proj/systest/bin/systest` works. Use any systest board name your site assigns (e.g. `vek280-3`, `vek280-4`, `vek280-5`); `--board-type` defaults to `vek280` for `cluster-ping`.
+Run from your **aiedbg** clone on a host where `/proj/systest/bin/systest` works. Use any systest board name your site assigns (e.g. `vek280-3`, `vek280-4`, `vek280-5`). For **`cluster-ping`**, `aiedbg-deploy --board-type` defaults to **`vek280`** (first argument to `/proj/systest/bin/cluster-ping`); match your farm’s board family when it differs.
 
 ### Reproduce (BOOT + customer)
 
@@ -113,9 +113,14 @@ python3 -m aiedbg --json mem --host 10.10.70.10 read 0 3 0x0 16
 
 ## Setup Example Application (testkernel hang lab example)
 
-Go to: [buildfromsrc.md — section 3](buildfromsrc.md#3-walkthrough-stuck-app-testkernel-hang-lab) for setup of use case
+Go to: [buildfromsrc.md — section 3](buildfromsrc.md#3-walkthrough-stuck-app-testkernel-hang-lab) for setup of use case.
 
-### Full deploy (`example/testkernel` with `gr.run(1)` commented out)
+### Hang lab reproduce then attach
+
+This lab needs **two** `aiedbg-deploy` steps (BOOT + customer does **not** load the debug server anymore):
+
+1. **Reproduce** — same as the **Reproduce (BOOT + customer)** subsection above: loads BOOT and customer ELF; optional console 2 uses **cluster-ping** for the SSH host unless you set `AIEDBG_COM0_HOST` / `--com0-farm-host`.
+2. **Attach** — then run **Attach debug server (idle APU)** (`aiedbg-deploy --board vek280-4` with the default debug ELF from the clone) so TCP **:5555** comes up on an idle A72.
 
 ```bash
 cd /path/to/aiedbg
@@ -123,6 +128,7 @@ aiedbg-deploy --board vek280-4 \
   --boot-bin ~/Vek280BOOT.BIN \
   --customer-elf ~/vek280.elf \
   --com0-seconds 25
+aiedbg-deploy --board vek280-4
 ```
 
 ### Quick connection check
@@ -132,7 +138,7 @@ ssh user@muscaria18
 ping -c 2 10.10.70.10
 python3 -m aiedbg --json tile list --host 10.10.70.10
 ```
-Then follow next section to debug this issue with AI Agent.
+Then follow [Debugging with AI agents](#debugging-with-ai-agents) (after the attach step has brought up **:5555**).
 
 ---
 
@@ -141,7 +147,7 @@ Then follow next section to debug this issue with AI Agent.
 **PROMPT** — open a new Claude Code chat and paste (edit host, board, IP as needed):
 
 ```text
-Read aiedbg/aiedbg_ai_agent.md. The AIE app on vek280-4 is stuck after con. The debug server is reachable at 10.10.70.10:5555 from the farm. Farm host is muscaria18. cd to the aiedbg clone on the farm, then use python3 -m aiedbg to read AIE state and infer root cause of issue from registers.
+Read aiedbg/aiedbg_ai_agent.md. The AIE app on vek280-4 is stuck after con. BOOT + customer were loaded with aiedbg-deploy reproduce; attach-only (aiedbg-deploy --board vek280-4) was run so the debug server is reachable at 10.10.70.10:5555 from the farm. cd to the aiedbg clone on the farm, then use python3 -m aiedbg to read AIE state and infer root cause from registers.
 ```
 
 After the agent helps narrow the cause, apply fixes and rerun your board flow to confirm.
