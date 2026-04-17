@@ -130,9 +130,9 @@ def main() -> int:
     root = argparse.ArgumentParser(
         prog="aiedbg",
         description="TCP client for the baremetal AIE debug server (:5555): tile list, core scan, reg/mem.",
-        epilog="Farm XSDB: aiedbg-deploy --board … (attach) or --boot-bin + --customer-elf (reproduce); "
-        "customer-only: --customer-only (buildfromsrc.md §2). "
-        "Second-console XSDB flags apply to BOOT + customer only.",
+        epilog="Farm XSDB: aiedbg-deploy --board … (attach; console-2 XSDB when host resolves) or "
+        "--boot-bin + --customer-elf (reproduce). customer-only: --customer-only (buildfromsrc.md §2). "
+        "Second-console: --com0-farm-host / AIEDBG_COM0_HOST / cluster-ping.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     root.add_argument(

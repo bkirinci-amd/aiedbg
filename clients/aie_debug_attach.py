@@ -2,12 +2,13 @@
 """Farm automation: systest + XSDB to load the baremetal TCP debug server on VEK280 APU.
 
 Purpose:
-  - Attach-only: ``--elf`` (+ ``--board``) → systest/XSDB ``conn`` → pick an **idle** Cortex-A72 from ``targets``
-    (not ``Running`` / ``No Power``) → ``tar <that id>`` → ``rst -proc`` → ``dow -force`` debug ELF → ``con``.
-    Customer app stays on the other APU; ``tar`` id comes from the listing (e.g. 7), not a hardcoded 6.
-  - Full deploy: ``--boot-bin`` + ``--customer-elf`` → console 1 ``device program`` BOOT; optional console 2
-    only for **customer** ELF on A72 #0 (``tar`` from ``AIEDBG_XSDB_CUSTOMER_TAR``, default 6). **No** debug-server
-    ELF in this run — run attach-only afterward for TCP :5555. Copies artifacts to ``~/`` for XSDB paths.
+  - Attach-only: ``--elf`` (+ ``--board``) → console 1 systest/XSDB for ``targets`` / running-app checks →
+    optional **console 2** (``ssh`` → ``systest-client`` → ``xsdb`` on ``AIEDBG_COM0_HOST`` / ``cluster-ping`` host):
+    idle Cortex-A72 from ``targets`` → ``tar`` / ``rst -proc`` / ``dow -force`` debug ELF / ``con``.
+    If no console-2 host resolves, debug ``dow`` uses console 1 XSDB. **No** hardcoded ``tar`` id.
+  - Reproduce: ``--boot-bin`` + ``--customer-elf`` → console 1 ``device program`` BOOT; optional console 2
+    **customer** ELF only (``AIEDBG_XSDB_CUSTOMER_TAR``, default 6). **No** debug-server ELF — run attach-only
+    after for TCP :5555. Copies artifacts to ``~/`` for XSDB paths.
 
 Usage: Normally via ``aiedbg-deploy`` / ``scripts/lab_deploy_cli.py``. Direct:
   ``python3 clients/aie_debug_attach.py --help``. Needs ``pexpect`` (``pip install ".[attach]"``).
@@ -578,6 +579,31 @@ def lookup_farm_host(board_type, boardname):
         if len(parts) >= 2 and parts[0] == boardname:
             return parts[1]
     return None
+
+
+def resolve_console2_farm_host(args, boardname: str) -> tuple[str, str]:
+    """Farm host for console-2 XSDB (customer during reproduce, debugger during attach-only).
+
+    Returns:
+        ``(second_host, farm_from_cluster_ping_only)`` — second column from cluster-ping for
+        ``boardname`` when ``AIEDBG_COM0_NO_CLUSTER_DEFAULT`` is not set, else ``""``; merged
+        host prefers ``--com0-farm-host``, ``AIEDBG_SECOND_CLIENT_HOST``, ``AIEDBG_COM0_HOST``.
+    """
+    farm_for_console2 = ""
+    if os.environ.get("AIEDBG_COM0_NO_CLUSTER_DEFAULT", "").strip().lower() not in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    ):
+        farm_for_console2 = (lookup_farm_host(args.board_type, boardname) or "") if boardname else ""
+    second_host = (
+        (getattr(args, "com0_farm_host", None) or "").strip()
+        or os.environ.get("AIEDBG_SECOND_CLIENT_HOST", "").strip()
+        or os.environ.get("AIEDBG_COM0_HOST", "").strip()
+        or farm_for_console2
+    )
+    return second_host, farm_for_console2
 
 
 # ── File helpers ─────────────────────────────────────────────────────
@@ -1319,10 +1345,11 @@ Examples:
         '--com0-farm-host',
         default=None,
         metavar='HOST',
-        help='With --boot-bin: farm host for console 2 — SSH → systest-client → xsdb → load customer ELF. '
-             'If omitted, uses the same host as cluster-ping for --board (see --board-type). '
-             'Override: AIEDBG_SECOND_CLIENT_HOST or AIEDBG_COM0_HOST; disable auto: '
-             'AIEDBG_COM0_NO_CLUSTER_DEFAULT=1 (single XSDB on console 1).',
+        help='Console 2 farm host: SSH → systest-client → xsdb. With --boot-bin: customer `dow` only. '
+             'Attach-only (no --boot-bin): debug-server `dow` on this XSDB (lab two-console). '
+             'If omitted, cluster-ping for --board supplies the default host. '
+             'Override: AIEDBG_SECOND_CLIENT_HOST or AIEDBG_COM0_HOST; disable: '
+             'AIEDBG_COM0_NO_CLUSTER_DEFAULT=1 (attach uses console 1 XSDB only).',
     )
     deploy_group.add_argument(
         '--com0-seconds',
@@ -1744,18 +1771,6 @@ def main():
             sys.exit(1)
         customer_elf_path = copy_to_home(cust_elf_local, os.path.basename(cust_elf_local))
 
-    com0_cfg_host = (
-        (getattr(args, "com0_farm_host", None) or "").strip()
-        or os.environ.get("AIEDBG_SECOND_CLIENT_HOST", "").strip()
-        or os.environ.get("AIEDBG_COM0_HOST", "").strip()
-    )
-    if com0_cfg_host and not args.boot_bin:
-        print(
-            "[Note] --com0-farm-host / AIEDBG_SECOND_CLIENT_HOST / AIEDBG_COM0_HOST is ignored without --boot-bin "
-            "(console 2 XSDB is only used in the BOOT + customer phase).",
-            flush=True,
-        )
-
     # ── Generate TCL script (targets only — no device program) ───────
     tcl_path = os.path.expanduser("~/aie_debug_deploy.tcl")
     targets_file = os.path.expanduser("~/aie_debug_targets.txt")
@@ -1842,6 +1857,7 @@ def main():
     time.sleep(1)
 
     second_xsdb_child = None
+    attach_xsdb_child = None  # attach-only: optional console-2 SSH XSDB for debug-server dow
     xsdb_buf2: list[str] = []
     com0_parallel_used_live = False  # Step 5a: local UART monitor when not using console-2 XSDB
 
@@ -1888,21 +1904,7 @@ def main():
         _append_xsdb_buf(xsdb_buf, "xsdb% device program …", child, skip_if_empty=True)
         time.sleep(3)
 
-        farm_for_console2 = ""
-        if os.environ.get("AIEDBG_COM0_NO_CLUSTER_DEFAULT", "").strip().lower() not in (
-            "1",
-            "true",
-            "yes",
-            "on",
-        ):
-            farm_for_console2 = (lookup_farm_host(args.board_type, boardname) or "") if boardname else ""
-
-        second_host = (
-            (getattr(args, "com0_farm_host", None) or "").strip()
-            or os.environ.get("AIEDBG_SECOND_CLIENT_HOST", "").strip()
-            or os.environ.get("AIEDBG_COM0_HOST", "").strip()
-            or farm_for_console2
-        )
+        second_host, farm_for_console2 = resolve_console2_farm_host(args, boardname)
         if (
             second_host
             and farm_for_console2
@@ -2066,13 +2068,6 @@ def main():
         cleanup_systest_session(child, board_prompt)
         sys.exit(1)
 
-    if args.com0_live and second_xsdb_child is None and not boot_bin_path:
-        try:
-            print("\n[Step 5a] Live serial (com0) monitor — filtered debug banners...")
-            start_console_monitor()
-        except Exception as e:
-            print(f"[WARN] Could not start com0 monitor (run from a host with systest-client?): {e}")
-
     if boot_bin_path:
         if args.elf:
             print(
@@ -2092,7 +2087,7 @@ def main():
         finish_systest_session(child, board_prompt, args.keep_alive)
         sys.exit(0)
 
-    # ── Step 5: ELF attach + verification (attach-only; always console 1 XSDB) ─
+    # ── Step 5: ELF attach + verification (attach-only: console 2 XSDB when host resolves) ─
     if args.apu_core is None:
         print(
             "\n[Step 5] Loading debug server (orchestrator picks idle A72 from `targets`; "
@@ -2108,7 +2103,51 @@ def main():
             f"\n[Step 5] Loading debug server on A72 #{args.apu_core}; "
             "customer on A72 #0 unchanged..."
         )
-    xsdb_engine = child
+
+    com0_ssh_user = (
+        (getattr(args, "com0_user", None) or "").strip()
+        or os.environ.get("USER", "")
+        or ""
+    )
+    if not boot_bin_path:
+        host_c2, _fc2 = resolve_console2_farm_host(args, boardname)
+        if host_c2:
+            lab_attach = None
+            try:
+                lab_attach = _load_deploy_customer_lab_mod(repo_root)
+            except OSError as exc:
+                print(f"[WARN] Could not load deploy_customer_lab helpers: {exc}", flush=True)
+            if lab_attach is not None:
+                print(
+                    f"[Step 5] Console 2: ssh → {host_c2} → systest-client → xsdb "
+                    "(debug-server `tar` / `rst` / `dow` / `con`)…",
+                    flush=True,
+                )
+                attach_xsdb_child = lab_attach.spawn_ssh_systest_xsdb(
+                    boardname, host_c2, com0_ssh_user
+                )
+                if attach_xsdb_child is None:
+                    print(
+                        "[WARN] Console 2 XSDB did not open; using console 1 for debug-server dow.",
+                        flush=True,
+                    )
+                elif args.com0_live:
+                    attach_xsdb_child.logfile_read = sys.stdout
+        else:
+            print(
+                "[Step 5] No console-2 farm host (set AIEDBG_COM0_HOST / AIEDBG_SECOND_CLIENT_HOST, "
+                "`--com0-farm-host`, or rely on cluster-ping). Using console 1 XSDB for debug-server dow.",
+                flush=True,
+            )
+
+    if args.com0_live and not boot_bin_path and attach_xsdb_child is None:
+        try:
+            print("\n[Step 5a] Live serial (com0) monitor — filtered debug banners...")
+            start_console_monitor()
+        except Exception as e:
+            print(f"[WARN] Could not start com0 monitor (run from a host with systest-client?): {e}")
+
+    xsdb_engine = attach_xsdb_child if attach_xsdb_child is not None else child
     config = create_deployment_config(args, targets_output, xsdb_engine, elf_xsdb_path=elf_xsdb_path)
     result = deploy_debug_server(config)
 
@@ -2172,6 +2211,13 @@ def main():
             print(f"\nTroubleshooting:")
             for step in steps:
                 print(f"  • {step}")
+
+    if attach_xsdb_child is not None:
+        try:
+            lm = _load_deploy_customer_lab_mod(repo_root)
+            lm.cleanup_ssh_xsdb_session(attach_xsdb_child, boardname)
+        except Exception:
+            pass
 
     finish_systest_session(child, board_prompt, args.keep_alive)
     exit_code = 0 if result['success'] else 1

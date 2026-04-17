@@ -179,13 +179,14 @@ def run_deploy(args: argparse.Namespace) -> int:
                 return 2
             cmd.extend(["--elf", str(elf.resolve())])
         ch = (getattr(args, "com0_farm_host", None) or "").strip()
-        if ch and args.boot_bin is not None:
+        if ch:
             cmd.extend(["--com0-farm-host", ch])
+        if args.boot_bin is not None:
             cmd.extend(["--com0-seconds", str(float(getattr(args, "com0_seconds", 20.0)))])
         cu = (getattr(args, "com0_user", None) or "").strip()
-        if cu and args.boot_bin is not None:
+        if cu:
             cmd.extend(["--com0-user", cu])
-        if getattr(args, "com0_live", False) and args.boot_bin is not None:
+        if getattr(args, "com0_live", False):
             cmd.append("--com0-live")
         cmd.extend(["--board-ip", args.board_ip])
 
