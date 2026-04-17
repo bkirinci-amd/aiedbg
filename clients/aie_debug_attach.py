@@ -2,9 +2,12 @@
 """Farm automation: systest + XSDB to load the baremetal TCP debug server on VEK280 APU.
 
 Purpose:
-  - Attach-only: ``--elf`` only → ``dow`` debug server (default: idle A72 from ``targets``; override ``--apu-core``).
-  - Full deploy: ``--boot-bin`` + ``--customer-elf`` → BOOT + customer, then debug server on an A72 chosen
-    from ``targets`` (idle core preferred). Copies ELFs/BOOT to ``~/`` for XSDB paths.
+  - Attach-only: ``--elf`` (+ ``--board``) → systest/XSDB ``conn`` → pick an **idle** Cortex-A72 from ``targets``
+    (not ``Running`` / ``No Power``) → ``tar <that id>`` → ``rst -proc`` → ``dow -force`` debug ELF → ``con``.
+    Customer app stays on the other APU; ``tar`` id comes from the listing (e.g. 7), not a hardcoded 6.
+  - Full deploy: ``--boot-bin`` + ``--customer-elf`` → console 1 ``device program`` BOOT; optional console 2
+    only for **customer** ELF on A72 #0 (``tar`` from ``AIEDBG_XSDB_CUSTOMER_TAR``, default 6). **No** debug-server
+    ELF in this run — run attach-only afterward for TCP :5555. Copies artifacts to ``~/`` for XSDB paths.
 
 Usage: Normally via ``aiedbg-deploy`` / ``scripts/lab_deploy_cli.py``. Direct:
   ``python3 clients/aie_debug_attach.py --help``. Needs ``pexpect`` (``pip install ".[attach]"``).
@@ -177,6 +180,7 @@ def resolve_elf_deploy_target(
     apu_core=None,
     *,
     prefer_idle_debug_apu: bool = True,
+    fallback_when_no_idle: bool = False,
 ):
     """
     Choose which Cortex-A72 XSDB target receives the debug-server ELF.
@@ -186,7 +190,9 @@ def resolve_elf_deploy_target(
       for an A72 **not** in ``Running`` or ``No Power`` and prefer the **highest** core index
       (typical dual-A72: customer Running on #0, idle on #1). ``tar`` values (e.g. 6 vs 7) come from
       the parsed listing, not a hardcoded index.
-    - If no idle core exists, falls back to the default A72 core index (usually #1) with a warning.
+    - If no idle core exists: when ``fallback_when_no_idle`` is False (default for attach), raises
+      ``PrerequisiteError`` so we do not silently ``dow`` onto a busy customer core. When True, falls back
+      to the default A72 index with a warning (set env ``AIEDBG_DEBUG_SERVER_FALLBACK_IDLE=1``).
     - If ``prefer_idle_debug_apu`` is False and ``apu_core`` is None, uses that default core without scanning (legacy).
 
     ``apu_mode`` is reserved for future policy; only ``apu_core`` and idle scan apply today.
@@ -228,6 +234,13 @@ def resolve_elf_deploy_target(
                 tid,
                 f"[Orchestrator] Deploy target: A72 #{core} (tar {tid}, state: {state}; "
                 f"idle A72 chosen from targets scan)",
+            )
+        if not fallback_when_no_idle:
+            raise PrerequisiteError(
+                "No idle Cortex-A72 for the debug server: every APU in XSDB `targets` is "
+                "Running or No Power. Boot the customer app first, or pass --apu-core N to force a core, "
+                "or use --no-idle-debug-apu for legacy fixed-core selection, or set "
+                "AIEDBG_DEBUG_SERVER_FALLBACK_IDLE=1 to allow fallback with a warning."
             )
         core = DEFAULT_APU_CORE if DEFAULT_APU_CORE in cores else max(cores.keys())
         tid = cores[core]["target_id"]
@@ -1218,20 +1231,23 @@ def start_console_monitor(timeout=60, verbose=True):
 def parse_args(args=None):
     """Parse command line arguments for ELF attach on a booted board."""
     parser = argparse.ArgumentParser(
-        description="""AIE Debug Attach — load debug-server ELF on a Cortex-A72.
+        description="""AIE Debug Attach — load debug-server ELF on a Cortex-A72 (attach-only), or
+reproduce-only BOOT + customer (no debug ELF in the same run).
 
-The board must already be booted. With ``--apu-core`` omitted, the orchestrator scans ``targets``
-for an A72 that is not Running / No Power (typical dual-apu: customer on #0, idle #1) and uses
-that core's ``tar`` index. Pass ``--apu-core 0`` or ``1`` to force a specific core; use ``0`` with
-the single-core server ELF (replaces the app on that core).
+Attach-only: board already booted. With ``--apu-core`` omitted, the orchestrator scans ``targets``
+for an A72 that is not Running / No Power and uses that core's ``tar`` id (e.g. 7). Pass ``--apu-core``
+to force core 0 or 1. If every APU is Running/No Power, attach fails unless you set
+``AIEDBG_DEBUG_SERVER_FALLBACK_IDLE=1`` or ``--no-idle-debug-apu`` / ``--apu-core``.
+
+Reproduce: ``--boot-bin`` + ``--customer-elf`` ends after BOOT + customer; run attach-only again
+for TCP :5555.
 
 Examples:
-  # Full flow: boot board, deploy customer app, attach debug server
+  # Reproduce: BOOT (console 1) + customer on A72 #0 (console 2 if AIEDBG_COM0_HOST set)
   %(prog)s --boot-bin release/example_boot.bin --customer-elf release/example_customer.elf \\
-      --elf release/resnet_debug_server_dual_apu.elf \\
       --board vek280-4
 
-  # Attach debug server only (board already booted with customer app)
+  # Attach debug server only (idle APU from targets; console 1 XSDB)
   %(prog)s --elf release/resnet_debug_server_dual_apu.elf \\
       --board vek280-4
 
@@ -1287,17 +1303,18 @@ Examples:
     # Deployment options
     deploy_group = parser.add_argument_group('Deployment Options')
     deploy_group.add_argument('--boot-bin',
-                             help='Platform PDI / BOOT.BIN to program the device (tar 11, device program). '
-                                  'When provided, the script power-cycles the board and boots it before '
-                                  'attaching the debug server. Requires --customer-elf.')
+                             help='Platform PDI / BOOT.BIN to program the device (``tar`` from '
+                                  'AIEDBG_XSDB_PROGRAM_TAR, default 11, then device program). '
+                                  'Power-cycle + BOOT + customer only — no debug-server ELF in this run. '
+                                  'Requires --customer-elf.')
     deploy_group.add_argument('--customer-elf',
-                             help='Customer application ELF to load on A72 #0 (dow -force, con). '
-                                  'Used with --boot-bin to boot the customer app before attaching '
-                                  'the debug server (idle A72 by default; --apu-core to force).')
+                             help='Customer ELF on A72 #0 (``tar`` from AIEDBG_XSDB_CUSTOMER_TAR, default 6: '
+                                  'rst -proc, dow -force, con). With --boot-bin, optional second-console XSDB '
+                                  'loads only this app — then run attach-only for the debug server.')
     deploy_group.add_argument('--elf',
-                             help='Debug server ELF. Default: pick idle A72 from targets (see --apu-core, '
-                                  '--no-idle-debug-apu, env AIEDBG_DEBUG_SERVER_PREFER_IDLE). '
-                                  'Build: example/resnet_debug_adapter ./build.sh 2')
+                             help='Debug server ELF (attach-only). With --boot-bin + --customer-elf, '
+                                  '--elf is ignored. Idle APU from targets unless --apu-core / '
+                                  '--no-idle-debug-apu. Build: example/resnet_debug_adapter ./build.sh 2')
     deploy_group.add_argument(
         '--com0-farm-host',
         default=None,
@@ -1364,9 +1381,10 @@ Examples:
 def validate_cli_args(args):
     """Validate CLI argument combinations with helpful error messages"""
 
-    if not args.check_only and not args.elf:
+    if not args.check_only and not args.elf and not (args.boot_bin and args.customer_elf):
         raise ValueError(
-            "Must specify --elf path to the debug server (board must already be booted).\n"
+            "Must specify --elf for attach-only (debug server), or use --boot-bin and --customer-elf "
+            "together for reproduce-only (BOOT + customer; no debug ELF in that run).\n"
             "Use --check-only to probe TCP without attaching."
         )
 
@@ -1381,8 +1399,8 @@ def validate_cli_args(args):
 
 def deploy_debug_server(config):
     """
-    Load the debug-server ELF on the chosen Cortex-A72 (default #1). On A72 #0 the customer
-    is stopped and replaced; on A72 #1 the customer on #0 is left running (dual-apu ELF).
+    Load the debug-server ELF on the chosen Cortex-A72. On A72 #0 the prior image is replaced;
+    on another core the customer on #0 is left running when using a dual-apu server ELF.
 
     Args:
         config: Dict with elf_path, board_ip, initial_targets, xsdb_session
@@ -1410,6 +1428,7 @@ def deploy_debug_server(config):
                 config.get('apu_mode', 'primary'),
                 config.get('apu_core'),
                 prefer_idle_debug_apu=bool(config.get('prefer_idle_debug_apu', True)),
+                fallback_when_no_idle=bool(config.get("fallback_when_no_idle", False)),
             )
             print(deploy_msg)
         except PrerequisiteError as e:
@@ -1535,6 +1554,8 @@ def create_deployment_config(args, targets_output, xsdb_session=None, elf_xsdb_p
     else:
         raw = (os.environ.get("AIEDBG_DEBUG_SERVER_PREFER_IDLE", "1") or "1").strip().lower()
         config['prefer_idle_debug_apu'] = raw not in ("0", "false", "no", "off")
+    raw_fb = (os.environ.get("AIEDBG_DEBUG_SERVER_FALLBACK_IDLE", "0") or "0").strip().lower()
+    config["fallback_when_no_idle"] = raw_fb in ("1", "true", "yes", "on")
 
     return config
 
@@ -1695,13 +1716,15 @@ def main():
     if farm_host:
         args.farm_host = farm_host
 
-    # ── Validate ELF + copy to ~/ for dow on farm host (shared NFS home) ─
-    elf_local = os.path.abspath(os.path.expanduser(args.elf))
-    if not os.path.exists(elf_local):
-        print(f"Error: ELF file not found: {elf_local}")
-        sys.exit(1)
-    elf_basename = os.path.basename(elf_local)
-    elf_xsdb_path = copy_to_home(elf_local, elf_basename)
+    # ── Validate ELF + copy to ~/ (attach-only; skipped for BOOT+customer reproduce-only) ─
+    elf_xsdb_path = None
+    if args.elf:
+        elf_local = os.path.abspath(os.path.expanduser(args.elf))
+        if not os.path.exists(elf_local):
+            print(f"Error: ELF file not found: {elf_local}")
+            sys.exit(1)
+        elf_basename = os.path.basename(elf_local)
+        elf_xsdb_path = copy_to_home(elf_local, elf_basename)
 
     # ── Validate + copy boot-bin and customer-elf if provided ────────
     boot_bin_path = None
@@ -1738,7 +1761,7 @@ def main():
 
     # ── Banner ───────────────────────────────────────────────────────
     if boot_bin_path:
-        mode_label = "full deploy (boot + customer app + debug server)"
+        mode_label = "reproduce (BOOT + customer only; run attach-only afterward for debug server)"
     elif args.apu_core == 0:
         mode_label = "attach (replaces customer on A72 #0)"
     elif args.apu_core is None:
@@ -1951,6 +1974,14 @@ def main():
         if second_xsdb_child is not None and xsdb_buf2:
             _flush_xsdb_buf(xsdb_buf2, subtitle="console2: customer (conn through con)")
             xsdb_buf2.clear()
+        # Console 2 is only for customer ELF; close it before further XSDB on console 1.
+        if second_xsdb_child is not None:
+            try:
+                lm = _load_deploy_customer_lab_mod(repo_root)
+                lm.cleanup_ssh_xsdb_session(second_xsdb_child, boardname)
+            except Exception:
+                pass
+            second_xsdb_child = None
     else:
         _flush_xsdb_buf(
             xsdb_buf,
@@ -2010,18 +2041,37 @@ def main():
         cleanup_systest_session(child, board_prompt)
         sys.exit(1)
 
-    if args.com0_live and second_xsdb_child is None:
+    if args.com0_live and second_xsdb_child is None and not boot_bin_path:
         try:
             print("\n[Step 5a] Live serial (com0) monitor — filtered debug banners...")
             start_console_monitor()
         except Exception as e:
             print(f"[WARN] Could not start com0 monitor (run from a host with systest-client?): {e}")
 
-    # ── Step 5: ELF attach + verification orchestrator ───────────────
+    if boot_bin_path:
+        if args.elf:
+            print(
+                "\n[Note] --elf is ignored when using --boot-bin + --customer-elf "
+                "(this run is reproduce-only: BOOT + customer). "
+                "Run `aiedbg-deploy --board ...` attach-only to load the debug server on a free APU.",
+                flush=True,
+            )
+        print(
+            "\n[Done] BOOT + customer deploy succeeded (no debug-server ELF in this run).\n"
+            "  Console 2 (if used) was only for the customer app; it is closed.\n"
+            "  Next — attach TCP debug server on an idle APU (same board, already booted):\n"
+            "    aiedbg-deploy --board BOARDNAME\n"
+            "  (uses default debug ELF from the clone/release; add --elf PATH if needed.)",
+            flush=True,
+        )
+        finish_systest_session(child, board_prompt, args.keep_alive)
+        sys.exit(0)
+
+    # ── Step 5: ELF attach + verification (attach-only; always console 1 XSDB) ─
     if args.apu_core is None:
         print(
-            "\n[Step 5] Loading debug server (orchestrator picks A72 from `targets`; "
-            "prefers an idle core; override with --apu-core 0|1)..."
+            "\n[Step 5] Loading debug server (orchestrator picks idle A72 from `targets`; "
+            "override with --apu-core 0|1)..."
         )
     elif args.apu_core == 0:
         print(
@@ -2033,7 +2083,7 @@ def main():
             f"\n[Step 5] Loading debug server on A72 #{args.apu_core}; "
             "customer on A72 #0 unchanged..."
         )
-    xsdb_engine = second_xsdb_child if second_xsdb_child is not None else child
+    xsdb_engine = child
     config = create_deployment_config(args, targets_output, xsdb_engine, elf_xsdb_path=elf_xsdb_path)
     result = deploy_debug_server(config)
 
@@ -2068,7 +2118,7 @@ def main():
                 print("\n[Step 5b] Board status:")
                 if cores_post:
                     print_board_status(cores_post)
-                    if result.get("customer_preserved") and result.get("target_core") == 1:
+                    if result.get("customer_preserved") and result.get("target_core") not in (None, 0):
                         a72s = _a72_states_from_cores(cores_post)
                         s0, s1 = a72s.get(0), a72s.get(1)
                         if s0 == "Running" and s1 == "Running":
@@ -2098,12 +2148,6 @@ def main():
             for step in steps:
                 print(f"  • {step}")
 
-    if second_xsdb_child is not None:
-        try:
-            lm = _load_deploy_customer_lab_mod(repo_root)
-            lm.cleanup_ssh_xsdb_session(second_xsdb_child, boardname)
-        except Exception:
-            pass
     finish_systest_session(child, board_prompt, args.keep_alive)
     exit_code = 0 if result['success'] else 1
     print(f"\n[Done] Debug ELF attach {'succeeded' if result['success'] else 'failed'}")

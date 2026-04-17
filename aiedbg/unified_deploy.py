@@ -1,13 +1,14 @@
 """Console entry ``aiedbg-deploy`` — one command for customer-only or full debugger farm deploy.
 
-Purpose: ``--board``, ``--boot-bin``, and ``--customer-elf``. Farm host for post-deploy SSH
-ping/TCP checks is resolved via ``cluster-ping`` from ``--board`` (same as ``clients/aie_debug_attach.py``).
+Purpose: ``--board``, ``--boot-bin``, and ``--customer-elf`` for reproduce-only, or ``--board`` alone
+(default debug ELF) for attach-only. Farm host for SSH/TCP checks is resolved via ``cluster-ping`` from
+``--board`` (same as ``clients/aie_debug_attach.py``).
 
 Usage:
   aiedbg-deploy --board vek280-4 --boot-bin ~/b.BIN --customer-elf ~/app.elf
-      → full deploy (BOOT + customer + TCP debug server on A72 #1).
+      → reproduce: BOOT + customer ELF only (then run ``aiedbg-deploy --board ...`` for TCP debug server).
   aiedbg-deploy --customer-only --board vek280-4 --boot-bin ... --customer-elf ...
-      → customer only (optional two-console XSDB on a second farm host; no debug-server ELF).
+      → same BOOT + customer path via deploy_customer_lab.py (no debug-server ELF).
 
 See: README.md (full deploy), buildfromsrc.md (customer-only boot), ``scripts/lab_deploy_cli.py``,
 ``scripts/deploy_customer_lab.py``.
@@ -92,18 +93,30 @@ def main() -> int:
 
     p = argparse.ArgumentParser(
         prog="aiedbg-deploy",
-        description="Farm deploy: BOOT + customer ELF; add TCP debug server unless --customer-only.",
+        description="Farm deploy: ``--boot-bin`` + ``--customer-elf`` = BOOT + customer only; "
+        "``--board`` alone = attach TCP debug server on an idle APU. "
+        "``--customer-only`` runs deploy_customer_lab.py (same BOOT + customer, no attach).",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="Farm host for verification SSH is resolved from --board (cluster-ping). "
-        "Use --customer-only for BOOT + customer only (no debug-server ELF / :5555 check).",
+        "After reproduce-only, run ``aiedbg-deploy --board BOARD`` again for :5555.",
     )
     p.add_argument("--board", required=True, help="Systest board name (e.g. vek280-4)")
-    p.add_argument("--boot-bin", type=Path, required=True, help="Boot image for device program")
-    p.add_argument("--customer-elf", type=Path, required=True, help="Customer ELF for A72 #0")
+    p.add_argument(
+        "--boot-bin",
+        type=Path,
+        default=None,
+        help="Boot image for device program (with --customer-elf for reproduce-only; omit both for attach-only).",
+    )
+    p.add_argument(
+        "--customer-elf",
+        type=Path,
+        default=None,
+        help="Customer ELF for A72 #0 (with --boot-bin; omit both for attach-only default debug ELF).",
+    )
     p.add_argument(
         "--customer-only",
         action="store_true",
-        help="Only program BOOT and load customer ELF (no debug-server ELF / :5555).",
+        help="Run deploy_customer_lab.py: BOOT + customer only (requires --boot-bin and --customer-elf).",
     )
     p.add_argument(
         "--farm-host",
@@ -137,8 +150,8 @@ def main() -> int:
         "--com0-farm-host",
         default=None,
         metavar="HOST",
-        help="Console 2 farm host: SSH → systest-client → xsdb → load customer ELF (with --customer-only "
-        "or full deploy + BOOT). Env: AIEDBG_SECOND_CLIENT_HOST or legacy AIEDBG_COM0_HOST.",
+        help="Console 2 farm host: SSH → systest-client → xsdb → load customer ELF (with --boot-bin). "
+        "Env: AIEDBG_SECOND_CLIENT_HOST or legacy AIEDBG_COM0_HOST.",
     )
     p.add_argument(
         "--com0-seconds",
@@ -161,6 +174,8 @@ def main() -> int:
     args = p.parse_args()
 
     if args.customer_only:
+        if args.boot_bin is None or args.customer_elf is None:
+            p.error("--customer-only requires --boot-bin and --customer-elf")
         return _run_customer_lab(
             repo,
             args.board.strip(),
@@ -203,6 +218,8 @@ def main() -> int:
         com0_user=args.com0_user,
         com0_live=args.com0_live,
     )
+    if (args.boot_bin is not None) ^ (args.customer_elf is not None):
+        p.error("--boot-bin and --customer-elf must be given together, or omit both for attach-only.")
     return int(mod.run_deploy(ns))
 
 

@@ -38,9 +38,11 @@ Go to: [buildfromsrc.md — section 2](buildfromsrc.md#2-example-application-tes
 
 Run from your **aiedbg** clone. Replace `muscaria18`, `vek280-4`, and paths with your farm host, systest board, and aiebaremetal artifacts as needed.
 
-### Full deploy
+### Reproduce (BOOT + customer)
 
-Typical layout: **console 1** runs `device program` (BOOT) on the machine where you start `aiedbg-deploy`; **console 2** runs on a second farm host (`export AIEDBG_COM0_HOST=muscaria17` or `AIEDBG_SECOND_CLIENT_HOST`) via `ssh` → `systest-client` → `xsdb` → `conn` → `tar` / `rst` / `dow` customer ELF → `con`, then the same console-2 XSDB session loads the TCP debug server ELF. For that `tar` line, the tool scans `targets` and prefers an A72 that is not already `Running` (lab flow often uses whatever idle APU is free, not a fixed index); use `--apu-core 0` or `1` to force. `--com0-seconds` is a post–customer-`con` settle wait on console 2 (use a separate serial session if you need PS UART).
+**Console 1** (where you run `aiedbg-deploy`): `systest` → power → `xsdb` → `conn` → `tar` (program target, default 11 from `AIEDBG_XSDB_PROGRAM_TAR`) → `device program` BOOT.BIN.
+
+**Console 2** (optional): set `export AIEDBG_COM0_HOST=muscaria17` or `AIEDBG_SECOND_CLIENT_HOST` so a second farm host runs `ssh` → `systest-client` → `xsdb` → `conn` → `tar` (customer APU, default 6 from `AIEDBG_XSDB_CUSTOMER_TAR`) → `rst -proc` → `dow -force` customer ELF → `con`. That session is **only** for the customer app — it is closed afterward; there is **no** debug-server ELF in this command.
 
 ```bash
 cd /path/to/aiedbg
@@ -51,7 +53,17 @@ aiedbg-deploy --board vek280-3 \
   --com0-seconds 25
 ```
 
-Omit the env var to use a **single** XSDB session on console 1 for both BOOT and customer (then debug server on that same session).
+Omit the env var to run BOOT and customer from the **same** XSDB session on console 1. `--com0-seconds` is the post–customer-`con` settle wait when console 2 is used.
+
+### Attach debug server (idle APU)
+
+After the board is up with the customer app, load the TCP debug server on an **idle** Cortex-A72 (the tool reads `targets` and picks a core that is not `Running` / `No Power`, so the `tar` index is whatever XSDB lists — e.g. 7, not hardcoded):
+
+```bash
+aiedbg-deploy --board vek280-3
+```
+
+Override core with `aiedbg-deploy --board vek280-3 --apu-core 1` if needed. Register traffic uses **TCP :5555** (`python3 -m aiedbg`, or `resnet_binary_client.py`), not XSDB for every peek.
 
 ---
 

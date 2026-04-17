@@ -15,13 +15,17 @@ from __future__ import annotations
 
 # Shown at top of --help only; plain text (argparse does not render markdown).
 _ARGPARSE_DESCRIPTION = """\
-Runs clients/aie_debug_attach.py: systest + XSDB, optional BOOT + customer ELF, debug server ELF.
+Runs clients/aie_debug_attach.py: systest + XSDB.
 
-Attach-only: pass --elf only (customer already on A72 #0). Full: --boot-bin and --customer-elf.
+Attach-only: default debug ELF + --board → load TCP debug server on an **idle** APU (see aie_debug_attach --help).
+Reproduce: --boot-bin + --customer-elf → BOOT on console 1, customer on console 2 (or console 1); **no** debug ELF
+in that run — run attach-only again afterward.
+
 Farm host for SSH ping/TCP checks is resolved from --board via cluster-ping (same as aie_debug_attach.py).
 
 Examples:
   aiedbg-deploy --board BOARD --boot-bin PATH.BIN --customer-elf PATH.elf
+  aiedbg-deploy --board BOARD
   aiedbg-deploy --board BOARD --then-cli --board-ip IP
 """
 
@@ -157,19 +161,7 @@ def run_deploy(args: argparse.Namespace) -> int:
             cmd.extend(["--board", args.board.strip()])
         cmd.extend(["--board-ip", args.board_ip])
     else:
-        try:
-            elf = Path(args.elf) if args.elf else _default_elf(repo)
-        except FileNotFoundError as e:
-            print(f"lab_deploy_cli: {e}", file=sys.stderr)
-            return 2
-        cmd.extend(
-            [
-                "--elf",
-                str(elf.resolve()),
-                "--board",
-                args.board.strip(),
-            ]
-        )
+        cmd.extend(["--board", args.board.strip()])
         if args.boot_bin is not None:
             cmd.extend(
                 [
@@ -179,15 +171,22 @@ def run_deploy(args: argparse.Namespace) -> int:
                     str(Path(args.customer_elf).expanduser().resolve()),
                 ]
             )
-            ch = (getattr(args, "com0_farm_host", None) or "").strip()
-            if ch:
-                cmd.extend(["--com0-farm-host", ch])
-                cmd.extend(["--com0-seconds", str(float(getattr(args, "com0_seconds", 20.0)))])
-            cu = (getattr(args, "com0_user", None) or "").strip()
-            if cu:
-                cmd.extend(["--com0-user", cu])
-            if getattr(args, "com0_live", False):
-                cmd.append("--com0-live")
+        else:
+            try:
+                elf = Path(args.elf) if args.elf else _default_elf(repo)
+            except FileNotFoundError as e:
+                print(f"lab_deploy_cli: {e}", file=sys.stderr)
+                return 2
+            cmd.extend(["--elf", str(elf.resolve())])
+        ch = (getattr(args, "com0_farm_host", None) or "").strip()
+        if ch and args.boot_bin is not None:
+            cmd.extend(["--com0-farm-host", ch])
+            cmd.extend(["--com0-seconds", str(float(getattr(args, "com0_seconds", 20.0)))])
+        cu = (getattr(args, "com0_user", None) or "").strip()
+        if cu and args.boot_bin is not None:
+            cmd.extend(["--com0-user", cu])
+        if getattr(args, "com0_live", False) and args.boot_bin is not None:
+            cmd.append("--com0-live")
         cmd.extend(["--board-ip", args.board_ip])
 
     print("[lab_deploy_cli] Running:", " ".join(cmd), flush=True)
