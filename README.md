@@ -29,21 +29,64 @@ aiedbg-deploy --help
 ```
 
 ---
-## Setup Example Application
 
-Go through: [buildfromsrc.md — section 2](buildfromsrc.md#2-example-application-testkernel-vek280) for build and deploy steps.
+## 2. Setup Example Application
+
+Go through: [buildfromsrc.md — section 2](buildfromsrc.md#2-example-application-testkernel-vek280) to build the application and view manual flow.
 
 ---
-### 2. Attach debug server
 
-Run from your **aiedbg** clone. Replace `muscaria18`, `vek280-4`, and paths with your farm host, systest board, and aiebaremetal artifacts as needed.
+### 2.1 Deploy application to board
+
+OPTION A:
+**Terminal 1** (reproduce + hold the job until you attach debugger):
+```bash
+cd /path/to/aiedbg
+aiedbg-deploy --board vek280-4 \
+  --boot-bin ~/Vek280BOOT.BIN \
+  --customer-elf ~/vek280.elf \
+  --com0-seconds 25 \
+  --keep-alive
+```
+Leave this process running at the “Press Enter” prompt until after you finish in terminal 2.
+
+**Terminal 2** (attach debug server only):
+```bash
+cd /path/to/aiedbg
+aiedbg-deploy --board vek280-4
+```
+
+OPTION B: **load the application and debug server in the same command**:
 
 ```bash
 cd /path/to/aiedbg
-aiedbg-deploy --board vek280-4 ??
+aiedbg-deploy --board vek280-4 \
+  --boot-bin ~/Vek280BOOT.BIN \
+  --customer-elf ~/vek280.elf \
+  --elf release/resnet_debug_server_dual_apu.elf \
+  --com0-seconds 25
 ```
 
-### Quick connection check
+## 3. Walkthrough: stuck app (testkernel hang lab)
+
+Test Case: We will change the app so the graph never starts, then rebuild and use the same deploy paths as in [section 2.1](#21-deploy-application-to-board).
+Purpose: Practice integrating aiedbg tool with ai agent
+
+### 3.1 Break the application
+
+In `example/testkernel/src/graph.cpp`, comment out `gr.run(1);`
+
+### 3.2 Rebuild
+
+From the **aiebaremetal** repository root, follow [buildfromsrc.md — section 2.1 Build](buildfromsrc.md#21-build).
+
+### 3.3 Deploy application to board
+
+Use the same **customer-only** flow as in [section 2.1](#21-deploy-application-to-board).
+**Expected outcome:** The ELF runs but the graph never starts because `gr.run(1)` is commented out; `gr.wait()` may hang after `con` and you may not see "Test Passed" on UART until you attach a serial console.
+
+
+### 3.4 Quick connection check
 
 Default board IP **10.10.70.10** and TCP **5555** match `example/resnet_debug_adapter/main.c` unless you change them.
 
@@ -52,7 +95,7 @@ ssh muscaria18
 ping -c 2 10.10.70.10
 python3 -m aiedbg --json tile list --host 10.10.70.10
 ```
-Then follow next section to debug this issue with AI Agent.
+Then follow [Debugging with AI agents](#debugging-with-ai-agents) to debug this issue with AI Agent.
 
 ---
 
@@ -68,8 +111,8 @@ After the agent helps narrow the cause, apply fixes and rerun your board flow to
 
 ---
 
+## 4. Run
 
-## Run
 Below is *current cli functionality* provided by aiedbg.
 ```bash
 ssh user@muscaria18
@@ -107,7 +150,7 @@ python3 -m aiedbg --json mem --host 10.10.70.10 read 0 3 0x0 16
 
 - [aiedbg/aiedbg_ai_agent.md](aiedbg/aiedbg_ai_agent.md) — farm SSH, **`aiedbg` flag order**, copy-paste reads (for humans and AI agents)
 - [docs/aie-debug-framework/README.md](docs/aie-debug-framework/README.md) — CLI and wire-format index, end-to-end flow
-- [buildfromsrc.md](buildfromsrc.md) — server ELF (section 1), testkernel build/deploy (section 2), stuck-app hang lab (section 3)
+- [buildfromsrc.md](buildfromsrc.md#2-example-application-testkernel-vek280) — server ELF (section 1), testkernel build ([section 2.1](buildfromsrc.md#21-build)), working manual flow ([section 2.2](buildfromsrc.md#22-working-manual-flow))
 - [architecture.md](architecture.md) — design, wire protocol, opcodes, lab stack
 
 Copyright © 2026 Advanced Micro Devices, Inc.
