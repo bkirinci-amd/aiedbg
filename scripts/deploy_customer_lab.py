@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
-"""Customer-only XSDB deploy (no debug-server ELF) — lab two-console style.
+"""Customer-only XSDB deploy (no debug-server ELF) — lab three-console style when ``--com0-seconds`` > 0.
 
-**Console 1 (this host):** ``systest`` → ``power 0`` / ``power 1`` (unless ``--no-power``) → ``xsdb`` →
-``conn`` → ``tar <program>`` → ``device program`` BOOT.BIN.
+**Console 1 (systest host):** ``/proj/systest/bin/systest <board>`` → ``power 0`` / ``power 1`` (unless
+``--no-power``) → ``xsdb`` → ``conn`` → ``tar <program>`` (default 11) → ``device program`` BOOT.BIN.
 
-**Console 2 (optional):** When ``--com0-farm-host`` or ``AIEDBG_SECOND_CLIENT_HOST`` or legacy
-``AIEDBG_COM0_HOST`` is set: ``ssh <farm>`` → ``systest-client`` → ``xsdb`` → ``conn`` → ``tar <apu>`` →
-``rst -proc`` → ``dow -force`` customer ELF → ``con`` (same sequence many labs use for a *second*
-XSDB connection). After ``con``, waits ``--com0-seconds`` as a settle timer (UART is not on this path).
+**Console 2 (UART-only SSH, optional):** When ``--com0-seconds`` > 0 and a second farm host is used:
+``ssh <uart-host>`` → ``systest-client`` → ``connect com0``. A background reader captures serial while
+console 3 runs. Default ``--uart-farm-host`` is the same host as console 3 (two SSH sessions); set
+``--uart-farm-host`` / ``AIEDBG_UART_HOST`` to a different machine (e.g. muscaria18) if required.
 
-Without a second-client host, the script uses **one** XSDB session on console 1 for program + APU load.
+**Console 3 (customer XSDB SSH):** ``--com0-farm-host`` / ``AIEDBG_SECOND_CLIENT_HOST`` /
+``AIEDBG_COM0_HOST`` / cluster-ping → ``ssh`` → ``systest-client`` → ``xsdb`` → ``conn`` → ``tar <apu>``
+→ ``rst -proc`` → ``dow -force`` → ``con``. After ``con``, the script waits ``--com0-seconds``, then
+prints the UART lines collected on console 2.
+
+If ``--com0-seconds`` is 0, a single second SSH session runs customer XSDB only (no dedicated UART host).
+
+Without any second farm host, the script uses **one** XSDB session on console 1 for program + APU load.
 
 Usage: Invoked via ``aiedbg-deploy --customer-only`` or ``python3 scripts/deploy_customer_lab.py``.
 Requires ``pexpect`` (``pip install ".[attach]"``). Run where ``/proj/systest/bin/systest`` works;
@@ -24,7 +31,9 @@ import argparse
 import os
 import re
 import shutil
+import subprocess
 import sys
+import threading
 import time
 
 def lookup_farm_host_for_board(board_type: str, boardname: str) -> str:
@@ -87,11 +96,91 @@ def _xsdb_output_failed(text: str) -> bool:
     return any(m in t for m in _XSDB_FAIL_MARKERS)
 
 
+def _systest_leave_com0_to_prompt(child: pexpect.spawn, board_prompt: str) -> None:
+    """Send Ctrl-C until Systest# returns (best-effort)."""
+    for _ in range(3):
+        try:
+            try:
+                child.sendcontrol("c")
+            except AttributeError:
+                child.send("\x03")
+            idx = child.expect([board_prompt, pexpect.TIMEOUT], timeout=3)
+            if idx == 0:
+                return
+        except (pexpect.TIMEOUT, pexpect.EOF, Exception):
+            break
+
+
+def _systest_connect_com0_stream(
+    child: pexpect.spawn,
+    board_prompt: str,
+    seconds: float,
+) -> bool:
+    """At Systest#: ``connect com0``, print UART lines, then leave COM0 back to Systest#."""
+    if seconds <= 0:
+        return True
+    try:
+        child.logfile_read = None
+    except Exception:
+        pass
+    _enter_com0_only(child, board_prompt, "2")
+
+    deadline = time.time() + float(seconds)
+    acc = ""
+    while time.time() < deadline:
+        wait = min(0.35, max(0.05, deadline - time.time()))
+        if wait <= 0:
+            break
+        try:
+            chunk = child.read_nonblocking(size=8192, timeout=wait)
+        except pexpect.TIMEOUT:
+            continue
+        except pexpect.EOF:
+            break
+        if not chunk:
+            continue
+        acc += chunk
+        while "\n" in acc:
+            line, acc = acc.split("\n", 1)
+            ln = line.rstrip("\r")
+            if ln.strip():
+                print(f"[COM0] {ln}", flush=True)
+    tail = acc.rstrip("\r\n")
+    if tail.strip():
+        print(f"[COM0] {tail}", flush=True)
+
+    _systest_leave_com0_to_prompt(child, board_prompt)
+    try:
+        child.expect(board_prompt, timeout=5)
+    except Exception:
+        return False
+    return True
+
+
+def _xsdb_squash_duplicate_lines(text: str) -> str:
+    """Drop consecutive duplicate non-empty lines (rlwrap / echo often repeats the same line)."""
+    if not text:
+        return ""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    out = []
+    prev_key = None
+    for line in lines:
+        key = line.strip()
+        if key and key == prev_key:
+            continue
+        out.append(line)
+        if key:
+            prev_key = key
+    return "\n".join(out)
+
+
 def _xsdb_tail_for_display(buf: str | None, max_chars: int = 12000) -> str:
     """Text XSDB printed for the last command (pexpect `before`) — same as manual xsdb console."""
     if not buf:
         return ""
-    t = buf.replace("\r\n", "\n").replace("\r", "\n").strip()
+    t = buf.replace("\r\n", "\n").replace("\r", "\n")
+    t = re.sub(r"\n{3,}", "\n", t)
+    t = _xsdb_squash_duplicate_lines(t).strip()
     if len(t) <= max_chars:
         return t
     return "...[truncated — open interactive xsdb on farm for full text]\n" + t[-max_chars:]
@@ -110,7 +199,7 @@ def _append_xsdb_step(
         if skip_if_empty:
             return
         text = "(no text captured before next xsdb% prompt — same as typing the command by hand)"
-    xsdb_log.append(f"\n=== XSDB: {label} ===\n{text}\n=== end {label} ===\n")
+    xsdb_log.append(f"{label}\n{text}\n")
 
 
 def _flush_xsdb_transcript(
@@ -119,14 +208,14 @@ def _flush_xsdb_transcript(
     subtitle: str = "conn through con (includes dow section map / progress)",
 ) -> None:
     """Print buffered XSDB steps (normally once at end; may run before COM0 so UART is not buried)."""
-    print("\n" + "=" * 72, flush=True)
-    print(f"XSDB verbatim — {subtitle}", flush=True)
-    print("=" * 72, flush=True)
+    print(f"\n--- xsdb: {subtitle} ---", flush=True)
     if xsdb_log:
-        sys.stdout.write("".join(xsdb_log))
+        sys.stdout.write("\n" + "".join(xsdb_log))
+        if not xsdb_log[-1].endswith("\n"):
+            sys.stdout.write("\n")
     else:
-        print("(no XSDB bodies buffered)\n", flush=True)
-    print("=" * 72 + "\n", flush=True)
+        print("(no XSDB bodies buffered)", flush=True)
+    print("---", flush=True)
 
 
 def _print_manual_farm_replay_2_3(
@@ -149,8 +238,13 @@ def _print_manual_farm_replay_2_3(
     print(f"  xsdb% tar <PROGRAM-TAR>     # this run: {program_tar}", flush=True)
     print(f"  xsdb% device program /home/<USERNAME>/<boot>.BIN     # e.g. {boot_home}", flush=True)
 
-    print("\n--- Console 2 (second machine: ssh → systest-client → xsdb) ---", flush=True)
-    print("  ssh <SECOND-CLIENT-HOST>   # e.g. muscaria17; env AIEDBG_COM0_HOST / AIEDBG_SECOND_CLIENT_HOST", flush=True)
+    print("\n--- Console 2 (UART-only machine; optional second SSH host) ---", flush=True)
+    print("  ssh <UART-HOST>   # or same host as console 3; env AIEDBG_UART_HOST / --uart-farm-host", flush=True)
+    print("  /opt/systest/common/bin/systest-client", flush=True)
+    print(f"  [{board}] Systest# connect com0   # leave open; read UART during/after customer `con`", flush=True)
+
+    print("\n--- Console 3 (customer XSDB; ssh → systest-client → xsdb) ---", flush=True)
+    print("  ssh <CUSTOMER-XSDB-HOST>   # env AIEDBG_COM0_HOST / AIEDBG_SECOND_CLIENT_HOST / --com0-farm-host", flush=True)
     print("  /opt/systest/common/bin/systest-client", flush=True)
     print(f"  [{board}] Systest# xsdb", flush=True)
     print("  xsdb% conn", flush=True)
@@ -253,7 +347,7 @@ def cleanup_systest_session(child, board_prompt: str) -> None:
 
 
 def resolve_second_client_host(cli_host: str | None, farm_default: str | None = None) -> str:
-    """Farm host for console 2 (second XSDB).
+    """Farm host for console 3 (customer XSDB over SSH).
 
     Precedence: ``--com0-farm-host``, ``AIEDBG_SECOND_CLIENT_HOST``, ``AIEDBG_COM0_HOST``,
     then ``farm_default`` (typically cluster-ping for ``--board``). Set
@@ -267,15 +361,79 @@ def resolve_second_client_host(cli_host: str | None, farm_default: str | None = 
     )
 
 
-def spawn_ssh_systest_xsdb(boardname: str, farm_host: str, ssh_user: str) -> pexpect.spawn | None:
-    """Console 2: SSH → systest-client → xsdb%. Returns None on failure."""
+def resolve_uart_farm_host(cli_uart: str | None, xsdb_farm: str) -> str:
+    """Farm host for console 2 (UART-only SSH). Defaults to the same host as console 3 (``xsdb_farm``)."""
+    return (
+        (cli_uart or "").strip()
+        or os.environ.get("AIEDBG_UART_HOST", "").strip()
+        or (xsdb_farm or "").strip()
+    )
+
+
+def _enter_com0_only(child: pexpect.spawn, board_prompt: str, console_tag: str = "2") -> None:
+    """At ``Systest#``: send ``connect com0`` and absorb a short connect banner (stay in COM0)."""
+    t = (console_tag or "2").strip() or "2"
+    print(f"[Console {t}] connect com0", flush=True)
+    child.sendline("connect com0")
+    time.sleep(0.45)
+    try:
+        child.expect(
+            [
+                "(?i)connection established",
+                "(?i)already connected",
+                "(?i)connected to com",
+                pexpect.TIMEOUT,
+            ],
+            timeout=2,
+        )
+    except (pexpect.TIMEOUT, pexpect.EOF, Exception):
+        pass
+
+
+def uart_reader_loop(
+    child: pexpect.spawn,
+    lines_out: list[str],
+    lock: threading.Lock,
+    stop_event: threading.Event,
+) -> None:
+    """Background reader for console-2 COM0 (pexpect child must only be read here until stopped)."""
+    acc = ""
+    while not stop_event.is_set():
+        try:
+            chunk = child.read_nonblocking(8192, timeout=0.35)
+        except pexpect.TIMEOUT:
+            continue
+        except (pexpect.EOF, Exception):
+            break
+        if not chunk:
+            continue
+        acc += chunk
+        while "\n" in acc:
+            line, acc = acc.split("\n", 1)
+            ln = line.rstrip("\r").strip()
+            if ln:
+                with lock:
+                    lines_out.append(ln)
+    tail = acc.rstrip("\r\n").strip()
+    if tail:
+        with lock:
+            lines_out.append(tail)
+
+
+def spawn_ssh_systest_uart_only(
+    boardname: str,
+    farm_host: str,
+    ssh_user: str,
+) -> pexpect.spawn | None:
+    """Console 2: SSH → systest-client → ``connect com0`` (UART only; no ``xsdb``)."""
     board_prompt = rf"\[{re.escape(boardname)}\]\s*Systest[#>]"
     user = (ssh_user or os.environ.get("USER", "")).strip()
     if not user:
         print("[Console 2] skipped: no SSH user (set --com0-user or $USER).", flush=True)
         return None
     target = f"{user}@{farm_host.strip()}"
-    print(f"\n[Console 2] ssh {target} → systest-client → xsdb …", flush=True)
+    print(f"\n[Console 2] ssh {target}", flush=True)
+    print("[Console 2] /opt/systest/common/bin/systest-client", flush=True)
     try:
         c = pexpect.spawn(
             f"ssh -X -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=30 {target}",
@@ -292,6 +450,88 @@ def spawn_ssh_systest_xsdb(boardname: str, farm_host: str, ssh_user: str) -> pex
             except Exception:
                 pass
             return None
+        try:
+            c.logfile_read = None
+        except Exception:
+            pass
+        _enter_com0_only(c, board_prompt, "2")
+        return c
+    except Exception as e:
+        print(f"[Console 2] UART setup failed: {e}", flush=True)
+        return None
+
+
+def cleanup_ssh_uart_session(c: pexpect.spawn | None, boardname: str) -> None:
+    """Leave COM0, exit systest-client, close SSH (console-2 UART-only session)."""
+    if c is None:
+        return
+    board_prompt = rf"\[{re.escape(boardname)}\]\s*Systest[#>]"
+    try:
+        c.logfile_read = None
+    except Exception:
+        pass
+    if not c.isalive():
+        try:
+            c.close()
+        except Exception:
+            pass
+        return
+    _systest_leave_com0_to_prompt(c, board_prompt)
+    try:
+        c.sendline("exit")
+        c.expect([pexpect.EOF, board_prompt, pexpect.TIMEOUT], timeout=15)
+    except Exception:
+        pass
+    try:
+        if c.isalive():
+            c.sendline("exit")
+            c.expect([pexpect.EOF, pexpect.TIMEOUT], timeout=10)
+    except Exception:
+        pass
+    try:
+        c.close()
+    except Exception:
+        pass
+
+
+def spawn_ssh_systest_xsdb(
+    boardname: str,
+    farm_host: str,
+    ssh_user: str,
+    com0_seconds: float = 0.0,
+    console_label: str = "2",
+) -> pexpect.spawn | None:
+    """SSH → systest-client → ``xsdb%`` (customer XSDB). ``com0_seconds`` kept for API compat (ignored)."""
+    _ = com0_seconds
+    tag = console_label.strip() or "2"
+    board_prompt = rf"\[{re.escape(boardname)}\]\s*Systest[#>]"
+    user = (ssh_user or os.environ.get("USER", "")).strip()
+    if not user:
+        print(f"[Console {tag}] skipped: no SSH user (set --com0-user or $USER).", flush=True)
+        return None
+    target = f"{user}@{farm_host.strip()}"
+    print(f"\n[Console {tag}] ssh {target}", flush=True)
+    print(f"[Console {tag}] /opt/systest/common/bin/systest-client", flush=True)
+    try:
+        c = pexpect.spawn(
+            f"ssh -X -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=30 {target}",
+            encoding="utf-8",
+            timeout=SYSTEST_TIMEOUT,
+        )
+        c.logfile_read = sys.stdout
+        c.sendline("/opt/systest/common/bin/systest-client")
+        idx = c.expect([board_prompt, pexpect.TIMEOUT, pexpect.EOF], timeout=SYSTEST_TIMEOUT)
+        if idx != 0:
+            print(f"[Console {tag}] systest-client did not reach board prompt.", flush=True)
+            try:
+                c.close()
+            except Exception:
+                pass
+            return None
+        try:
+            c.logfile_read = None
+        except Exception:
+            pass
         c.sendline("xsdb")
         idx = c.expect([r"xsdb%", r"Unrecognized", pexpect.TIMEOUT], timeout=20)
         if idx != 0:
@@ -301,7 +541,7 @@ def spawn_ssh_systest_xsdb(boardname: str, farm_host: str, ssh_user: str) -> pex
         c.logfile_read = None
         return c
     except Exception as e:
-        print(f"[Console 2] setup failed: {e}", flush=True)
+        print(f"[Console {tag}] setup failed: {e}", flush=True)
         return None
 
 
@@ -343,39 +583,65 @@ def run_second_console_customer_xsdb(
     elf_path: str,
     xsdb_log: list[str],
     *,
+    boardname: str,
+    com0_seconds: float = 0.0,
     mirror_stdout: bool,
+    transcript_tag: str = "console2",
 ) -> tuple[bool, str | None]:
-    """Console 2 XSDB: conn → tar → rst → dow → con. Returns (ok, error_detail)."""
+    """Customer XSDB: ``conn`` → ``tar`` → ``rst`` → ``dow`` → ``con``; optional COM0 after ``con`` on same PTY."""
+    lab = (transcript_tag or "console2").strip() or "console2"
+    board_prompt = rf"\[{re.escape(boardname)}\]\s*Systest[#>]"
     try:
         child.logfile_read = sys.stdout if mirror_stdout else None
         child.sendline("conn")
         child.expect(r"xsdb%", timeout=30)
-        _append_xsdb_step(xsdb_log, "console2 xsdb% conn", child.before, skip_if_empty=True)
+        _append_xsdb_step(xsdb_log, f"{lab} xsdb% conn", child.before, skip_if_empty=True)
 
         child.sendline(f"tar {apu_tar}")
         child.expect(r"xsdb%", timeout=30)
-        _append_xsdb_step(xsdb_log, f"console2 xsdb% tar {apu_tar}", child.before, skip_if_empty=True)
+        _append_xsdb_step(xsdb_log, f"{lab} xsdb% tar {apu_tar}", child.before, skip_if_empty=True)
 
         child.sendline("rst -proc")
         child.expect(r"xsdb%", timeout=30)
         if _xsdb_output_failed(child.before or ""):
-            return False, "console2 rst -proc reported an XSDB error"
-        _append_xsdb_step(xsdb_log, "console2 xsdb% rst -proc", child.before, skip_if_empty=True)
+            return False, f"{lab} rst -proc reported an XSDB error"
+        _append_xsdb_step(xsdb_log, f"{lab} xsdb% rst -proc", child.before, skip_if_empty=True)
 
         child.sendline(f"dow -force {elf_path}")
         idx = child.expect([r"xsdb%", pexpect.TIMEOUT], timeout=120)
         if idx != 0:
-            return False, "console2 dow timed out"
+            return False, f"{lab} dow timed out"
         if _xsdb_output_failed(child.before or ""):
-            return False, "console2 dow reported an XSDB error"
-        _append_xsdb_step(xsdb_log, "console2 xsdb% dow -force …", child.before, skip_if_empty=True)
+            return False, f"{lab} dow reported an XSDB error"
+        _append_xsdb_step(xsdb_log, f"{lab} xsdb% dow -force …", child.before, skip_if_empty=True)
 
         child.sendline("con")
         child.expect(r"xsdb%", timeout=30)
-        _append_xsdb_step(xsdb_log, "console2 xsdb% con", child.before, skip_if_empty=True)
+        _append_xsdb_step(xsdb_log, f"{lab} xsdb% con", child.before, skip_if_empty=True)
+
+        settle = max(0.5, float(com0_seconds))
+        try:
+            child.logfile_read = None
+        except Exception:
+            pass
+        if com0_seconds > 0:
+            child.sendline("exit")
+            try:
+                child.expect([board_prompt, pexpect.TIMEOUT], timeout=25)
+            except Exception as e:
+                return False, f"{lab}: exit xsdb after con failed: {e}"
+            _systest_connect_com0_stream(child, board_prompt, settle)
+            child.sendline("xsdb")
+            idx = child.expect([r"xsdb%", r"Unrecognized", pexpect.TIMEOUT], timeout=35)
+            if idx != 0:
+                child.sendline(XSDB_ALT_PATH)
+                child.expect(r"xsdb%", timeout=35)
+            time.sleep(1)
+        else:
+            time.sleep(settle)
         return True, None
     except Exception as e:
-        return False, f"console2 XSDB exception: {e}"
+        return False, f"{lab} XSDB exception: {e}"
     finally:
         try:
             child.logfile_read = None
@@ -401,7 +667,7 @@ def main() -> int:
     p.add_argument(
         "--board-type",
         default=os.environ.get("BOARDTYPE", "vek280"),
-        help="Board type for cluster-ping when inferring console-2 farm host (default: %(default)s)",
+        help="Board type for cluster-ping when inferring console-3 farm host (default: %(default)s)",
     )
     p.add_argument(
         "--boot-bin",
@@ -441,29 +707,38 @@ def main() -> int:
         "--com0-farm-host",
         default=None,
         metavar="HOST",
-        help="Console 2 farm host: SSH here → systest-client → xsdb → load customer ELF. "
-        "If omitted, same host as ``/proj/systest/bin/cluster-ping --board-type`` for this board "
-        "(override with AIEDBG_COM0_HOST / AIEDBG_SECOND_CLIENT_HOST, or AIEDBG_COM0_NO_CLUSTER_DEFAULT=1 "
-        "to use a single XSDB session on console 1). Requires passwordless SSH.",
+        help="Console 3 farm host: SSH → systest-client → xsdb → customer `tar` / `rst` / `dow` / `con`. "
+        "If omitted, same host as ``cluster-ping`` for this board (override: AIEDBG_COM0_HOST / "
+        "AIEDBG_SECOND_CLIENT_HOST; disable default: AIEDBG_COM0_NO_CLUSTER_DEFAULT=1). "
+        "Requires passwordless SSH.",
+    )
+    p.add_argument(
+        "--uart-farm-host",
+        default=None,
+        metavar="HOST",
+        help="Console 2 farm host: SSH → systest-client → `connect com0` only (UART capture). "
+        "When ``--com0-seconds`` > 0, defaults to the same host as ``--com0-farm-host`` / cluster-ping "
+        "(two SSH sessions). Override with ``AIEDBG_UART_HOST`` or this flag (e.g. a different lab PC).",
     )
     p.add_argument(
         "--com0-seconds",
         type=float,
         default=20.0,
         metavar="SEC",
-        help="When console 2 is used: seconds to wait after customer `con` there (settle; no UART on this path). "
-        "Default 20.",
+        help="When a second farm host is used: if SEC > 0, open a dedicated console-2 COM0 session, "
+        "run customer XSDB on console 3, then wait SEC seconds and print captured UART. "
+        "If SEC is 0, one SSH session for customer XSDB only (no UART host). Default 20.",
     )
     p.add_argument(
         "--com0-user",
         default=None,
         metavar="USER",
-        help="SSH user for --com0-farm-host (default: $USER).",
+        help="SSH user for --com0-farm-host and --uart-farm-host (default: $USER).",
     )
     p.add_argument(
         "--com0-live",
         action="store_true",
-        help="Stream console 2 XSDB (ssh session) to stdout during the second-console load.",
+        help="Stream console-3 XSDB (ssh session) to stdout during the customer load.",
     )
     args = p.parse_args()
 
@@ -550,12 +825,18 @@ def main() -> int:
             "AIEDBG_COM0_HOST", ""
         ).strip():
             print(
-                f"[Console 2] cluster-ping ({args.board_type}) -> using farm host {second_host!r} "
-                f"for second XSDB (override: --com0-farm-host or AIEDBG_COM0_HOST).",
+                f"[Console 3] cluster-ping ({args.board_type}) -> using farm host {second_host!r} "
+                f"for customer XSDB (override: --com0-farm-host or AIEDBG_COM0_HOST).",
                 flush=True,
             )
     child2: pexpect.spawn | None = None
+    uart_child: pexpect.spawn | None = None
+    uart_stop_ev: threading.Event | None = None
+    uart_thread: threading.Thread | None = None
+    uart_lines_buf: list[str] = []
+    uart_lock = threading.Lock()
     xsdb_log2: list[str] = []
+    uart_split_mode = bool(second_host and float(args.com0_seconds) > 0)
 
     try:
         if args.no_power:
@@ -571,11 +852,18 @@ def main() -> int:
             _open_xsdb(child)
 
         if second_host:
-            print(
-                "[Step 3] Console 1: conn + device program (BOOT only); "
-                "customer ELF loads on console 2.",
-                flush=True,
-            )
+            if uart_split_mode:
+                print(
+                    "[Step 3] Console 1: conn + device program (BOOT only); "
+                    "console 2 = UART (SSH); console 3 = customer XSDB (SSH).",
+                    flush=True,
+                )
+            else:
+                print(
+                    "[Step 3] Console 1: conn + device program (BOOT only); "
+                    "customer ELF on one second-client XSDB (console 3).",
+                    flush=True,
+                )
         else:
             print("[Step 3] Single XSDB session: conn, device program, then APU load.", flush=True)
         child.logfile_read = None
@@ -611,34 +899,113 @@ def main() -> int:
 
         if second_host:
             ssh_u = (args.com0_user or os.environ.get("USER", "") or "").strip()
-            child2 = spawn_ssh_systest_xsdb(boardname, second_host, ssh_u)
-            if child2 is None:
-                cleanup_systest_session(child, board_prompt)
-                _fail(
-                    "could not open console 2 (SSH → systest-client → xsdb)",
-                    show_manual=True,
-                    child_obj=child,
+            cs = float(args.com0_seconds)
+            if uart_split_mode:
+                uart_host = resolve_uart_farm_host(getattr(args, "uart_farm_host", None), second_host)
+                if uart_host != second_host:
+                    print(
+                        f"[Console 2] UART SSH host: {uart_host!r}  |  "
+                        f"[Console 3] customer XSDB SSH host: {second_host!r}",
+                        flush=True,
+                    )
+                uart_child = spawn_ssh_systest_uart_only(boardname, uart_host, ssh_u)
+                if uart_child is None:
+                    cleanup_systest_session(child, board_prompt)
+                    _fail(
+                        "could not open console 2 (UART: SSH → systest-client → connect com0)",
+                        show_manual=True,
+                        child_obj=child,
+                    )
+                    return 1
+                uart_stop_ev = threading.Event()
+                uart_thread = threading.Thread(
+                    target=uart_reader_loop,
+                    args=(uart_child, uart_lines_buf, uart_lock, uart_stop_ev),
+                    daemon=True,
+                    name="aiedbg-uart-com0",
                 )
-                return 1
-            ok_c2, err_c2 = run_second_console_customer_xsdb(
-                child2,
-                args.apu_tar,
-                elf_path,
-                xsdb_log2,
-                mirror_stdout=bool(args.com0_live),
-            )
-            if not ok_c2:
-                cleanup_ssh_xsdb_session(child2, boardname)
-                child2 = None
-                cleanup_systest_session(child, board_prompt)
-                _fail(err_c2 or "console 2 customer load failed", show_manual=True, child_obj=child)
-                return 1
-            settle = max(0.5, float(args.com0_seconds))
-            print(
-                f"[Console 2] post-`con` settle wait {settle:.1f}s (--com0-seconds; use serial elsewhere for UART).",
-                flush=True,
-            )
-            time.sleep(settle)
+                uart_thread.start()
+                child2 = spawn_ssh_systest_xsdb(
+                    boardname, second_host, ssh_u, 0.0, console_label="3"
+                )
+                if child2 is None:
+                    uart_stop_ev.set()
+                    if uart_thread is not None:
+                        uart_thread.join(timeout=5)
+                    cleanup_ssh_uart_session(uart_child, boardname)
+                    uart_child = None
+                    cleanup_systest_session(child, board_prompt)
+                    _fail(
+                        "could not open console 3 (SSH → systest-client → xsdb)",
+                        show_manual=True,
+                        child_obj=child,
+                    )
+                    return 1
+                ok_c2, err_c2 = run_second_console_customer_xsdb(
+                    child2,
+                    args.apu_tar,
+                    elf_path,
+                    xsdb_log2,
+                    boardname=boardname,
+                    com0_seconds=0.0,
+                    mirror_stdout=bool(args.com0_live),
+                    transcript_tag="console3",
+                )
+                if not ok_c2:
+                    uart_stop_ev.set()
+                    if uart_thread is not None:
+                        uart_thread.join(timeout=5)
+                    cleanup_ssh_xsdb_session(child2, boardname)
+                    child2 = None
+                    cleanup_ssh_uart_session(uart_child, boardname)
+                    uart_child = None
+                    cleanup_systest_session(child, board_prompt)
+                    _fail(err_c2 or "console 3 customer load failed", show_manual=True, child_obj=child)
+                    return 1
+                time.sleep(cs)
+                uart_stop_ev.set()
+                if uart_thread is not None:
+                    uart_thread.join(timeout=min(30.0, cs + 8.0))
+                print("\n" + "=" * 72, flush=True)
+                print("Console 2 (COM0) — captured lines", flush=True)
+                print("=" * 72, flush=True)
+                with uart_lock:
+                    if uart_lines_buf:
+                        for uline in uart_lines_buf:
+                            print(uline, flush=True)
+                    else:
+                        print("(no UART lines captured)", flush=True)
+                print("=" * 72 + "\n", flush=True)
+                cleanup_ssh_uart_session(uart_child, boardname)
+                uart_child = None
+                uart_stop_ev = None
+                uart_thread = None
+            else:
+                child2 = spawn_ssh_systest_xsdb(boardname, second_host, ssh_u, 0.0, console_label="3")
+                if child2 is None:
+                    cleanup_systest_session(child, board_prompt)
+                    _fail(
+                        "could not open console 3 (SSH → systest-client → xsdb)",
+                        show_manual=True,
+                        child_obj=child,
+                    )
+                    return 1
+                ok_c2, err_c2 = run_second_console_customer_xsdb(
+                    child2,
+                    args.apu_tar,
+                    elf_path,
+                    xsdb_log2,
+                    boardname=boardname,
+                    com0_seconds=0.0,
+                    mirror_stdout=bool(args.com0_live),
+                    transcript_tag="console3",
+                )
+                if not ok_c2:
+                    cleanup_ssh_xsdb_session(child2, boardname)
+                    child2 = None
+                    cleanup_systest_session(child, board_prompt)
+                    _fail(err_c2 or "console 3 customer load failed", show_manual=True, child_obj=child)
+                    return 1
         else:
             child.sendline(f"tar {args.apu_tar}")
             child.expect(r"xsdb%", timeout=30)
@@ -683,11 +1050,13 @@ def main() -> int:
             time.sleep(3)
 
         print("\n" + "=" * 72, flush=True)
-        print(
-            "Full transcript — console 1 (XSDB)"
-            + (" + console 2" if second_host else " (single session)"),
-            flush=True,
-        )
+        if second_host and uart_split_mode:
+            ttail = " + console 2 (UART) + console 3 (customer XSDB)"
+        elif second_host:
+            ttail = " + console 3 (customer XSDB)"
+        else:
+            ttail = " (single session)"
+        print(f"Full transcript — console 1 (XSDB){ttail}", flush=True)
         print("=" * 72 + "\n", flush=True)
         _flush_xsdb_transcript(
             xsdb_log,
@@ -697,24 +1066,35 @@ def main() -> int:
         )
         xsdb_log.clear()
         if second_host and xsdb_log2:
-            _flush_xsdb_transcript(xsdb_log2, subtitle="console2: conn through customer `con`")
+            _flush_xsdb_transcript(
+                xsdb_log2,
+                subtitle="console 3: conn through customer `con`",
+            )
 
         try:
             child.logfile_read = None
         except Exception:
             pass
 
-        ok_detail = (
-            "console1: device program OK; console2: customer dow+con OK (no XSDB error markers)"
-            if second_host
-            else "device program, rst -proc, dow, and con completed (no XSDB error markers in output)"
-        )
+        if second_host and uart_split_mode:
+            ok_detail = (
+                "console1: device program OK; console2: UART OK; console3: customer dow+con OK "
+                "(no XSDB error markers)"
+            )
+        elif second_host:
+            ok_detail = (
+                "console1: device program OK; console3: customer dow+con OK (no XSDB error markers)"
+            )
+        else:
+            ok_detail = (
+                "device program, rst -proc, dow, and con completed (no XSDB error markers in output)"
+            )
         _print_outcome(True, boardname, boot_path, elf_path, ok_detail)
 
         if args.keep_alive:
             print(
-                "\n[Keep-alive] Press Enter to close console 2 (if any), then XSDB/systest on console 1 "
-                "(keeps jobs open until you press Enter).",
+                "\n[Keep-alive] Press Enter to close console 2/3 SSH sessions (if any), then XSDB/systest "
+                "on console 1 (keeps jobs open until you press Enter).",
                 flush=True,
             )
             try:
@@ -730,6 +1110,16 @@ def main() -> int:
         return 0
     except (pexpect.TIMEOUT, pexpect.EOF, Exception) as e:
         print(f"\n[ERROR] {e}", file=sys.stderr)
+        if uart_stop_ev is not None:
+            uart_stop_ev.set()
+        if uart_thread is not None:
+            try:
+                uart_thread.join(timeout=5)
+            except Exception:
+                pass
+        if uart_child is not None:
+            cleanup_ssh_uart_session(uart_child, boardname)
+            uart_child = None
         if child2 is not None:
             cleanup_ssh_xsdb_session(child2, boardname)
         cleanup_systest_session(child, board_prompt)

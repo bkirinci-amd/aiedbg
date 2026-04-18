@@ -29,45 +29,48 @@ aiedbg-deploy --help
 ```
 
 ---
-## Setup Example Application (working testkernel example)
+## Setup Example Application
 
-Go to: [buildfromsrc.md — section 2](buildfromsrc.md#2-example-application-testkernel-vek280) for build and deploy steps.
+Go through: [buildfromsrc.md — section 2](buildfromsrc.md#2-example-application-testkernel-vek280) for build and deploy steps.
 
-
-## Deploy debugger (working testkernel example)
+---
+### 2. Attach debug server
 
 Run from your **aiedbg** clone. Replace `muscaria18`, `vek280-4`, and paths with your farm host, systest board, and aiebaremetal artifacts as needed.
 
-### Full deploy
-
-Typical layout: BOOT + customer on A72 #0, TCP debug server on A72 #1. .
-
 ```bash
 cd /path/to/aiedbg
-export AIEDBG_COM0_HOST=muscaria18
-aiedbg-deploy --board vek280-4 \
-  --boot-bin ~/Vek280BOOT.BIN \
-  --customer-elf ~/vek280.elf \
-  --com0-seconds 25
+aiedbg-deploy --board vek280-4 ??
 ```
 
-### 2. Attach debug server (console 2 XSDB when configured)
-
-```bash
-cd /path/to/aiedbg
-# same AIEDBG_COM0_HOST / cluster-ping as step 1 so the script ssh’s to the same farm for debugger dow
-aiedbg-deploy --board vek280-3
-```
-
-Then use **TCP :5555** with `python3 -m aiedbg` (see **Run** below).
-
----
-
-## Run
-Below is *current cli functionality* provided by aiedbg. You can run these commands, if you'd like to practice debugging a specific use case go to the next section.
+### Quick connection check
 
 Default board IP **10.10.70.10** and TCP **5555** match `example/resnet_debug_adapter/main.c` unless you change them.
 
+```bash
+ssh muscaria18
+ping -c 2 10.10.70.10
+python3 -m aiedbg --json tile list --host 10.10.70.10
+```
+Then follow next section to debug this issue with AI Agent.
+
+---
+
+## Debugging with AI agents
+
+**PROMPT** — open a new Claude Code chat and paste (edit host, board, IP as needed):
+
+```text
+Read aiedbg/aiedbg_ai_agent.md. The AIE app on vek280-4 is stuck after con. The debug server is reachable at 10.10.70.10:5555 from the farm. Farm host is muscaria18. cd to the aiedbg clone on the farm, then use python3 -m aiedbg to read AIE state and infer root cause of issue from registers.
+```
+
+After the agent helps narrow the cause, apply fixes and rerun your board flow to confirm.
+
+---
+
+
+## Run
+Below is *current cli functionality* provided by aiedbg.
 ```bash
 ssh user@muscaria18
 ping -c 2 10.10.70.10
@@ -99,45 +102,6 @@ python3 -m aiedbg --json mem --host 10.10.70.10 read COL ROW 0xSTART NWORDS
 # Example:
 python3 -m aiedbg --json mem --host 10.10.70.10 read 0 3 0x0 16
 ```
-
----
-
-## Setup Example Application (testkernel hang lab example)
-
-Go to: [buildfromsrc.md — section 3](buildfromsrc.md#3-walkthrough-stuck-app-testkernel-hang-lab) for setup of use case
-
-### Full deploy (`example/testkernel` with `gr.run(1)` commented out)
-
-```bash
-cd /path/to/aiedbg
-aiedbg-deploy --board vek280-4 \
-  --boot-bin ~/Vek280BOOT.BIN \
-  --customer-elf ~/vek280.elf \
-  --com0-seconds 25
-```
-
-### Quick connection check
-
-```bash
-ssh user@muscaria18
-ping -c 2 10.10.70.10
-python3 -m aiedbg --json tile list --host 10.10.70.10
-```
-Then follow next section to debug this issue with AI Agent.
-
----
-
-## Debugging with AI agents
-
-**PROMPT** — open a new Claude Code chat and paste (edit host, board, IP as needed):
-
-```text
-Read aiedbg/aiedbg_ai_agent.md. The AIE app on vek280-4 is stuck after con. The debug server is reachable at 10.10.70.10:5555 from the farm. Farm host is muscaria18. cd to the aiedbg clone on the farm, then use python3 -m aiedbg to read AIE state and infer root cause of issue from registers.
-```
-
-After the agent helps narrow the cause, apply fixes and rerun your board flow to confirm.
-
----
 
 ## Related docs
 

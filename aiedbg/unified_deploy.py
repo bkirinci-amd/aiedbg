@@ -47,6 +47,7 @@ def _run_customer_lab(
     *,
     board_type: str = "vek280",
     com0_farm_host: str | None = None,
+    uart_farm_host: str | None = None,
     com0_seconds: float = 20.0,
     com0_user: str | None = None,
     com0_live: bool = False,
@@ -78,6 +79,8 @@ def _run_customer_lab(
         ]
         if com0_farm_host:
             argv.extend(["--com0-farm-host", com0_farm_host.strip()])
+        if uart_farm_host:
+            argv.extend(["--uart-farm-host", uart_farm_host.strip()])
         if com0_user:
             argv.extend(["--com0-user", com0_user.strip()])
         if com0_live:
@@ -154,27 +157,41 @@ def main() -> int:
         "--com0-farm-host",
         default=None,
         metavar="HOST",
-        help="Console 2 farm host for customer XSDB (with --boot-bin). If omitted, cluster-ping for "
+        help="Console 3 farm host for customer XSDB (with --boot-bin). If omitted, cluster-ping for "
         "--board supplies the default farm. Env: AIEDBG_SECOND_CLIENT_HOST or AIEDBG_COM0_HOST; "
         "AIEDBG_COM0_NO_CLUSTER_DEFAULT=1 skips that default.",
+    )
+    p.add_argument(
+        "--uart-farm-host",
+        default=None,
+        metavar="HOST",
+        help="Console 2 farm host for UART-only SSH (with --boot-bin and --com0-seconds > 0). "
+        "Defaults to same host as --com0-farm-host. Env: AIEDBG_UART_HOST.",
     )
     p.add_argument(
         "--com0-seconds",
         type=float,
         default=20.0,
         metavar="SEC",
-        help="When console 2 is used: settle seconds after customer `con` on that XSDB (default 20).",
+        help="With a console-3 host: if SEC > 0, dedicated console-2 COM0 + wait SEC seconds then print UART; "
+        "if SEC is 0, one SSH for customer XSDB only (default 20).",
     )
     p.add_argument(
         "--com0-user",
         default=None,
         metavar="USER",
-        help="SSH user for --com0-farm-host (default: $USER).",
+        help="SSH user for --com0-farm-host / --uart-farm-host (default: $USER).",
     )
     p.add_argument(
         "--com0-live",
         action="store_true",
-        help="Stream console 2 XSDB (ssh session) to stdout during the second-console load.",
+        help="Stream console-3 XSDB (ssh session) to stdout during the customer load.",
+    )
+    p.add_argument(
+        "--keep-alive",
+        action="store_true",
+        help="After reproduce or attach, wait for Enter before exiting systest (holds reservation; "
+        "use when a second terminal will run attach-only).",
     )
     args = p.parse_args()
 
@@ -188,6 +205,7 @@ def main() -> int:
             args.customer_elf,
             board_type=args.board_type,
             com0_farm_host=args.com0_farm_host,
+            uart_farm_host=args.uart_farm_host,
             com0_seconds=args.com0_seconds,
             com0_user=args.com0_user,
             com0_live=args.com0_live,
@@ -220,9 +238,11 @@ def main() -> int:
         check_only=False,
         board_type=args.board_type,
         com0_farm_host=args.com0_farm_host,
+        uart_farm_host=args.uart_farm_host,
         com0_seconds=args.com0_seconds,
         com0_user=args.com0_user,
         com0_live=args.com0_live,
+        keep_alive=bool(getattr(args, "keep_alive", False)),
     )
     if (args.boot_bin is not None) ^ (args.customer_elf is not None):
         p.error("--boot-bin and --customer-elf must be given together, or omit both for attach-only.")

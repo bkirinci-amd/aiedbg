@@ -14,7 +14,7 @@ From the **aiebaremetal** repository root:
 bash -l
 source /path/to/aiebaremetal/script/settings.sh 1
 cd example/resnet_debug_adapter
-./build.sh 2 --dual-apu
+./build.sh 2
 ```
 
 ---
@@ -37,28 +37,70 @@ cp /path/to/aiebaremetal/example/testkernel/build/Vek280BOOT.BIN ~/
 
 ### 2.2 Deploy application to board
 
-From your **aiedbg** clone (any systest board name your site uses, e.g. `vek280-3`, `vek280-4`):
+**Terminal 1** (reproduce + hold the job until you are done debugging):
+```bash
+cd /path/to/aiedbg
+aiedbg-deploy --board vek280-4 \
+  --boot-bin ~/Vek280BOOT.BIN \
+  --customer-elf ~/vek280.elf \
+  --com0-seconds 25 \
+  --keep-alive
+```
+Leave this process running at the “Press Enter” prompt until after you finish in terminal 2.
+
+**Terminal 2** (attach debug server only):
+```bash
+cd /path/to/aiedbg
+aiedbg-deploy --board vek280-4
+```
+
+OR **load the TCP debug server in the same systest job**: (WORKING)
 
 ```bash
 cd /path/to/aiedbg
-aiedbg-deploy --customer-only --board vek280-3 \
+aiedbg-deploy --board vek280-4 \
   --boot-bin ~/Vek280BOOT.BIN \
   --customer-elf ~/vek280.elf \
+  --elf release/resnet_debug_server_dual_apu.elf \
   --com0-seconds 25
 ```
 
-**Two-console XSDB (optional):** You do **not** need `export AIEDBG_COM0_HOST=...` by default. The script runs `/proj/systest/bin/cluster-ping BOARDTYPE` (default board type `vek280`, override with `--board-type` on `deploy_customer_lab.py` or match `aiedbg-deploy --board-type`) and uses the **farm hostname** in that board’s row for console 2: `ssh` → `systest-client` → `xsdb` → customer `dow` / `con`. Override with `--com0-farm-host` or `AIEDBG_COM0_HOST` / `AIEDBG_SECOND_CLIENT_HOST` if console 2 must be a different host than cluster-ping reports. Set `AIEDBG_COM0_NO_CLUSTER_DEFAULT=1` to skip console 2 and load the customer ELF on console 1 only.
+### Working manual flow
 
-Console 1 runs `device program` (BOOT) when two sessions are used. Use a **serial** session separately if you need UART banners—the script does not open `connect com0`.
+#### Console 1 — BOOT / ELF (reproduce)
+```text
+/proj/systest/bin/systest vek280-3
+[vek280-3] Systest# power 0
+[vek280-3] Systest# power 1
+[vek280-3] Systest# xsdb
+xsdb% conn
+xsdb% tar 11
+xsdb% device program /home/<your_username>/Vek280BOOT.BIN
+```
 
-**Expected outcome:** The script finishes without XSDB failure markers; confirm the app on UART or your usual checks.
+#### Console 2 — customer ELF on A72 #0
+```text
+ssh muscaria17
+/opt/systest/common/bin/systest-client
+[vek280-3] Systest# xsdb
+xsdb% conn
+xsdb% tar 6
+xsdb% rst -proc
+xsdb% dow -force /home/<your_username>/vek280.elf
+xsdb% con
+```
 
-**TCP debug server:** Customer-only does **not** load `resnet_debug_server_*.elf`. After the board is up, run attach-only from [README.md — Deploy debugger](README.md#deploy-debugger-working-testkernel-example) (`aiedbg-deploy --board …` without `--boot-bin`).
-
-### 2.4 Next steps
-
-- **Hang lab / AI workflow:** [README.md — Hang lab reproduce then attach](README.md#hang-lab-reproduce-then-attach) and [Run](README.md#run).
-- **General flow:** [README.md — Deploy debugger](README.md#deploy-debugger-working-testkernel-example) (reproduce → attach → `python3 -m aiedbg`).
+#### Console 2 (again) — debug server ELF on a free APU
+```text
+ssh muscaria17
+/opt/systest/common/bin/systest-client
+[vek280-3] Systest# xsdb
+xsdb% conn
+xsdb% tar 7
+xsdb% rst -proc
+xsdb% dow -force /home/<your_username>/resnet_debug_server_dual_apu.elf
+xsdb% con
+```
 
 ---
 
