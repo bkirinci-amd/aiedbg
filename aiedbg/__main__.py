@@ -7,7 +7,11 @@ the binary protocol (see ``aiedbg/baremetal.py`` and ``binary_protocol.h``).
 Usage: ``aiedbg [--json] [-t baremetal://HOST[:PORT]] {tile,scan,reg,mem} ...``
        Or ``--host`` on each subcommand (placement rules in docs).
 
-Farm XSDB / BOOT / ELF load is *not* here — use ``aiedbg-deploy`` (README.md); customer-only boot: ``aiedbg-deploy --customer-only`` in **buildfromsrc.md** section 2. Optional parallel COM0 (``--com0-*`` / ``AIEDBG_COM0_HOST``) applies to full deploy and customer-only.
+Farm XSDB / BOOT / ELF load is *not* here — use ``aiedbg-deploy`` (README.md): reproduce with ``--boot-bin`` +
+``--customer-elf``; attach TCP debug server with ``--board`` alone; customer-only is ``aiedbg-deploy --customer-only``
+(**buildfromsrc.md** §2). Optional second-console XSDB (``--com0-*``) is for BOOT + customer only; if unset, the farm host
+defaults from ``cluster-ping`` for ``--board`` (override with ``AIEDBG_COM0_HOST`` when console 2
+must differ).
 
 Spec: docs/aie-debug-framework/aiedbg-cli-spec.md
 """
@@ -126,9 +130,9 @@ def main() -> int:
     root = argparse.ArgumentParser(
         prog="aiedbg",
         description="TCP client for the baremetal AIE debug server (:5555): tile list, core scan, reg/mem.",
-        epilog="Farm XSDB: aiedbg-deploy (--board, --boot-bin, --customer-elf); "
-        "customer-only: --customer-only (buildfromsrc.md §2). "
-        "Optional parallel COM0: --com0-farm-host / AIEDBG_COM0_HOST, --com0-seconds, --com0-live (full + customer-only).",
+        epilog="Farm XSDB: aiedbg-deploy --board … (attach; console-2 XSDB when host resolves) or "
+        "--boot-bin + --customer-elf (reproduce). customer-only: --customer-only (buildfromsrc.md §2). "
+        "Second-console: --com0-farm-host / AIEDBG_COM0_HOST / cluster-ping.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     root.add_argument(

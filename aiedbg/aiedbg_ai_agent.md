@@ -86,7 +86,7 @@ ssh USER@FARM_HOST "ip neigh show BOARD_IP"
 
 **Attach:** **[`clients/aie_debug_attach.py`](../clients/aie_debug_attach.py)** — systest + XSDB; board already has **customer** on **A72 #0** for dual-APU server load.
 
-**Full lab one-shot:** **`aiedbg-deploy`** — see **[`README.md`](../README.md)**; optional COM0: **`aiedbg-deploy --help`** + **[`architecture.md`](../architecture.md)**.
+**Farm deploy:** **`aiedbg-deploy`** — **reproduce** (`--boot-bin` + `--customer-elf`) then **attach-only** (`--board` only) for **:5555**; see **[`README.md`](../README.md)** and **`aiedbg-deploy --help`**. Second XSDB host defaults from **`cluster-ping`** unless overridden — **[`architecture.md`](../architecture.md)**.
 
 After a **successful** full attach, **`aie_debug_attach.py`** prints **Step 5b** (`targets`) for **A72 #0 / #1**.
 
@@ -144,7 +144,7 @@ Registers, core summaries, and memory dumps are **symptoms**. After every meanin
 |-----|-----|
 | **[`README.md`](../README.md)** | Install, **`aiedbg-deploy`**, farm deploy flow, quick checks |
 | **[`buildfromsrc.md`](../buildfromsrc.md)** | Build server ELF and testkernel; **customer-only** boot; lab flows from source |
-| **[`architecture.md`](../architecture.md)** | Lab stack, JTAG vs TCP, **opcodes ↔ host tools**, COM0 / XSDB roles |
+| **[`architecture.md`](../architecture.md)** | Lab stack, JTAG vs TCP, **opcodes ↔ host tools**, two-console XSDB vs attach-only |
 | **[`docs/aie-debug-framework/README.md`](../docs/aie-debug-framework/README.md)** | Index of the supplements below; keep **cli-spec** / **low-level-api** aligned with code changes |
 | **[`docs/aie-debug-framework/aiedbg-cli-spec.md`](../docs/aie-debug-framework/aiedbg-cli-spec.md)** | Normative **`python3 -m aiedbg`** invocation (same rules as section 1) |
 | **[`docs/aie-debug-framework/aiedbg-low-level-api.md`](../docs/aie-debug-framework/aiedbg-low-level-api.md)** | Binary framing on **:5555**, opcodes, request/response shapes |

@@ -5,9 +5,10 @@ Supplements for CLI and wire format. **Getting started** (pip, farm deploy, TCP 
 ## End-to-end flow (current)
 
 1. **Install** — `pip install ".[attach]"` adds **pexpect** for farm scripts.
-2. **Farm XSDB** (board not yet running your TCP server):
-   - **`aiedbg-deploy`** — **`--board`**, **`--boot-bin`**, **`--customer-elf`**; farm host for SSH checks from **`cluster-ping`** on **`--board`**. **Full** deploy + **:5555** check: **[README.md](../../README.md#deploy-debugger-working-testkernel-example)** → **`lab_deploy_cli.py`** → **`clients/aie_debug_attach.py`**. Optional parallel **COM0** (same **`--com0-*`** / **`AIEDBG_COM0_HOST`** as customer-only): UART after **Step 3 `targets`**, before debug-server **Step 5** (see **[architecture.md](../../architecture.md)**).
-   - **Customer-only** (BOOT + customer on **A72 #0**, no debug server): **[buildfromsrc.md](../../buildfromsrc.md#22-deploy-application-to-board)** — **`aiedbg-deploy --customer-only`** → **`scripts/deploy_customer_lab.py`**. Optional **COM0**: **`AIEDBG_COM0_HOST`** / **`--com0-farm-host`**, **`--com0-seconds`**, **`--com0-user`**, **`--com0-live`** (default: deferred **XSDB** then **UART** transcript after the post-**`con`** wait).
+2. **Farm XSDB** (JTAG / systest; TCP server comes after **attach-only**):
+   - **Reproduce** — **`aiedbg-deploy --board … --boot-bin … --customer-elf …`** (or **`--customer-only`** with the same artifacts): BOOT + customer only; optional **console 2** for customer ELF. Console 2’s SSH host **defaults from `cluster-ping`** for **`--board`** unless **`--com0-farm-host`** / **`AIEDBG_COM0_HOST`** / **`AIEDBG_SECOND_CLIENT_HOST`** override; **`AIEDBG_COM0_NO_CLUSTER_DEFAULT=1`** keeps a single XSDB session. See **[README.md](../../README.md#deploy-debugger-working-testkernel-example)** and **[architecture.md](../../architecture.md)**.
+   - **Attach-only** — **`aiedbg-deploy --board …`** (no BOOT args): **`lab_deploy_cli.py`** → **`clients/aie_debug_attach.py`** loads the debug-server ELF on an **idle** A72 from `targets`, then checks **:5555**.
+   - **Customer-only** shortcut: **[buildfromsrc.md](../../buildfromsrc.md#22-deploy-application-to-board)** — **`deploy_customer_lab.py`** (same BOOT + customer semantics as reproduce).
 3. **Host TCP** — **`aiedbg`** / **`python3 -m aiedbg`** against **:5555** (no XSDB needed for queries). **`clients/resnet_binary_client.py`** — same protocol, copy to **`~/`** for farm one-liners.
 
 | Document | Role |

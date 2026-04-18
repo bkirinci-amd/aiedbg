@@ -15,13 +15,20 @@ from __future__ import annotations
 
 # Shown at top of --help only; plain text (argparse does not render markdown).
 _ARGPARSE_DESCRIPTION = """\
-Runs clients/aie_debug_attach.py: systest + XSDB, optional BOOT + customer ELF, debug server ELF.
+Runs clients/aie_debug_attach.py: systest + XSDB.
 
-Attach-only: pass --elf only (customer already on A72 #0). Full: --boot-bin and --customer-elf.
+Attach-only: default debug ELF + --board → load TCP debug server on an **idle** APU (see aie_debug_attach --help).
+Reproduce: --boot-bin + --customer-elf → BOOT on console 1; with --com0-seconds > 0, UART on console 2
+and customer XSDB on console 3 (or one SSH if SEC is 0). Add **--elf PATH** to the same command for one-shot
+BOOT + customer + debug server (same job, no second BOOT). Without --elf, run attach-only afterward
+(optionally use --keep-alive on the first job to hold the board between two invocations).
+
 Farm host for SSH ping/TCP checks is resolved from --board via cluster-ping (same as aie_debug_attach.py).
 
 Examples:
   aiedbg-deploy --board BOARD --boot-bin PATH.BIN --customer-elf PATH.elf
+  aiedbg-deploy --board BOARD --boot-bin PATH.BIN --customer-elf PATH.elf --elf PATH/debug_server.elf
+  aiedbg-deploy --board BOARD
   aiedbg-deploy --board BOARD --then-cli --board-ip IP
 """
 
@@ -157,19 +164,7 @@ def run_deploy(args: argparse.Namespace) -> int:
             cmd.extend(["--board", args.board.strip()])
         cmd.extend(["--board-ip", args.board_ip])
     else:
-        try:
-            elf = Path(args.elf) if args.elf else _default_elf(repo)
-        except FileNotFoundError as e:
-            print(f"lab_deploy_cli: {e}", file=sys.stderr)
-            return 2
-        cmd.extend(
-            [
-                "--elf",
-                str(elf.resolve()),
-                "--board",
-                args.board.strip(),
-            ]
-        )
+        cmd.extend(["--board", args.board.strip()])
         if args.boot_bin is not None:
             cmd.extend(
                 [
@@ -179,16 +174,31 @@ def run_deploy(args: argparse.Namespace) -> int:
                     str(Path(args.customer_elf).expanduser().resolve()),
                 ]
             )
-            ch = (getattr(args, "com0_farm_host", None) or "").strip()
-            if ch:
-                cmd.extend(["--com0-farm-host", ch])
-                cmd.extend(["--com0-seconds", str(float(getattr(args, "com0_seconds", 20.0)))])
-            cu = (getattr(args, "com0_user", None) or "").strip()
-            if cu:
-                cmd.extend(["--com0-user", cu])
-            if getattr(args, "com0_live", False):
-                cmd.append("--com0-live")
+            if args.elf is not None:
+                cmd.extend(["--elf", str(Path(args.elf).expanduser().resolve())])
+        else:
+            try:
+                elf = Path(args.elf) if args.elf else _default_elf(repo)
+            except FileNotFoundError as e:
+                print(f"lab_deploy_cli: {e}", file=sys.stderr)
+                return 2
+            cmd.extend(["--elf", str(elf.resolve())])
+        ch = (getattr(args, "com0_farm_host", None) or "").strip()
+        if ch:
+            cmd.extend(["--com0-farm-host", ch])
+        uh = (getattr(args, "uart_farm_host", None) or "").strip()
+        if uh:
+            cmd.extend(["--uart-farm-host", uh])
+        if args.boot_bin is not None:
+            cmd.extend(["--com0-seconds", str(float(getattr(args, "com0_seconds", 20.0)))])
+        cu = (getattr(args, "com0_user", None) or "").strip()
+        if cu:
+            cmd.extend(["--com0-user", cu])
+        if getattr(args, "com0_live", False):
+            cmd.append("--com0-live")
         cmd.extend(["--board-ip", args.board_ip])
+        if getattr(args, "keep_alive", False):
+            cmd.append("--keep-alive")
 
     print("[lab_deploy_cli] Running:", " ".join(cmd), flush=True)
     r = subprocess.run(cmd, cwd=str(repo))
@@ -245,7 +255,13 @@ def main() -> int:
         default="",
         help="Systest board name (e.g. vek280-4). Used to resolve farm host for SSH checks when not passed explicitly.",
     )
-    p.add_argument("--elf", type=Path, default=None, help="Path to debug server ELF")
+    p.add_argument(
+        "--elf",
+        type=Path,
+        default=None,
+        help="Debug server ELF. With --boot-bin + --customer-elf: same-run attach after customer load "
+        "(omit for reproduce-only, then run attach-only separately).",
+    )
     p.add_argument(
         "--board-ip",
         default=os.environ.get("AIEDBG_BOARD_IP", "10.10.70.10"),
@@ -289,14 +305,23 @@ def main() -> int:
         "--com0-farm-host",
         default=None,
         metavar="HOST",
-        help="With --boot-bin: forward to aie_debug_attach for parallel PS UART ($AIEDBG_COM0_HOST if unset).",
+        help="With --boot-bin: console-3 farm host for customer XSDB (SSH → systest-client → xsdb); "
+        "forwarded to aie_debug_attach. If unset, defaults from cluster-ping for --board.",
+    )
+    p.add_argument(
+        "--uart-farm-host",
+        default=None,
+        metavar="HOST",
+        help="With --boot-bin and --com0-seconds > 0: console-2 UART-only SSH host. "
+        "Forwarded to aie_debug_attach. Default: same as --com0-farm-host.",
     )
     p.add_argument(
         "--com0-seconds",
         type=float,
         default=20.0,
         metavar="SEC",
-        help="UART capture seconds after `con` when COM0 host is set (default %(default)s).",
+        help="With --boot-bin: if SEC > 0, UART capture on console 2 + wait SEC s after customer `con`, "
+        "then print UART; if SEC is 0, one SSH for customer XSDB only (default %(default)s).",
     )
     p.add_argument(
         "--com0-user",
@@ -307,7 +332,13 @@ def main() -> int:
     p.add_argument(
         "--com0-live",
         action="store_true",
-        help="Stream parallel COM0 during capture (passed to aie_debug_attach).",
+        help="Stream console-2 XSDB over SSH during second-console load (passed to aie_debug_attach).",
+    )
+    p.add_argument(
+        "--keep-alive",
+        action="store_true",
+        help="After deploy, wait for Enter before exiting systest (passed to aie_debug_attach; "
+        "holds board between a reproduce run and a second attach-only run).",
     )
     args = p.parse_args()
     return run_deploy(args)

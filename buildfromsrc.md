@@ -14,7 +14,7 @@ From the **aiebaremetal** repository root:
 bash -l
 source /path/to/aiebaremetal/script/settings.sh 1
 cd example/resnet_debug_adapter
-./build.sh 2 --dual-apu
+./build.sh 2
 ```
 
 ---
@@ -35,56 +35,47 @@ cp /path/to/aiebaremetal/example/testkernel/vek280.elf ~/
 cp /path/to/aiebaremetal/example/testkernel/build/Vek280BOOT.BIN ~/
 ```
 
-### 2.2 Deploy application to board
-
-From your **aiedbg** clone:
-
-```bash
-cd /path/to/aiedbg
-export AIEDBG_COM0_HOST=muscaria18
-aiedbg-deploy --customer-only --board vek280-4 \
-  --boot-bin ~/Vek280BOOT.BIN \
-  --customer-elf ~/vek280.elf \
-  --com0-seconds 25
-```
-
-**Expected outcome:** The script finishes without any XSDB failure markers and you see "Test Passed"
-
-
-### 2.4 Next steps: [README.md — Full deploy (example/testkernel with gr.run(1) commented out)](README.md#readme-full-deploy-hang-lab-testkernel) and [Run](README.md#run) to run the hang-lab full deploy on the board and try the CLI.
-
 ---
 
-## 3. Walkthrough: stuck app (testkernel hang lab)
+### 2.2 Working manual flow
 
-Test Case: We will change the app so the graph never starts, then rebuild and use the same deploy paths as in section 2.
-Purpose: Practice integrating aiedbg tool with ai agent
+(What [README.md section 2](README.md#2-setup-example-application) script automates.)
 
-### 3.1 Break the application
-
-In `example/testkernel/src/graph.cpp`, comment out `gr.run(1);`.
-
-### 3.2 Rebuild
-
-From the **aiebaremetal** repository root (same as section 2.1):
-
-```bash
-cd example/testkernel
-source ./build.sh 2 -bootgen
-cp /path/to/aiebaremetal/example/testkernel/vek280.elf ~/
-cp /path/to/aiebaremetal/example/testkernel/build/Vek280BOOT.BIN ~/
+#### Console 1 — BOOT / ELF (reproduce)
+```text
+/proj/systest/bin/systest vek280-4
+[vek280-4] Systest# power 0
+[vek280-4] Systest# power 1
+[vek280-4] Systest# xsdb
+xsdb% conn
+xsdb% tar 11
+xsdb% device program /home/<your_username>/Vek280BOOT.BIN
 ```
 
-### 3.3 Deploy application to board
+#### Console 2a — customer ELF (first APU)
 
-Use the same **customer-only** flow as in [section 2.2](#22-deploy-application-to-board). 
-**Expected outcome:** The ELF runs but the graph never starts because `gr.run(1)` is commented out, no "Test passed message" as `gr.wait()` may hang after `con`. COM0 may show little forward progress or stall where the graph should have started.
+```text
+ssh muscaria17
+/opt/systest/common/bin/systest-client
+[vek280-4] Systest# xsdb
+xsdb% conn
+xsdb% tar 6
+xsdb% rst -proc
+xsdb% dow -force /home/<your_username>/vek280.elf
+xsdb% con
+```
 
-### 3.4 Next steps: Go to [README.md — Full deploy (hang lab)](README.md#readme-full-deploy-hang-lab-testkernel), then [Debugging with AI agents](README.md#debugging-with-ai-agents), to deploy and investigate with the AI agent.
+#### Console 2b — debug server ELF (second xsdb: pick an **available** APU)
 
----
+Use another APU than the one running the customer app (`tar` to a free Cortex-A core; example used `7` below—confirm with `tar` in xsdb on your image).
 
-## Related docs
-
-- [README.md](README.md) — install, deploy, run, AI agent prompt
-- [architecture.md](architecture.md) — design, wire protocol, end-to-end workflow
+```text
+ssh muscaria17
+/opt/systest/common/bin/systest-client
+[vek280-4] Systest# xsdb
+xsdb% conn
+xsdb% tar 7
+xsdb% rst -proc
+xsdb% dow -force /home/<your_username>/resnet_debug_server_dual_apu.elf
+xsdb% con
+```
