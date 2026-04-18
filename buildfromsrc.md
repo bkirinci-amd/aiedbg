@@ -43,20 +43,21 @@ cp /path/to/aiebaremetal/example/testkernel/build/Vek280BOOT.BIN ~/
 
 #### Console 1 — BOOT / ELF (reproduce)
 ```text
-/proj/systest/bin/systest vek280-3
-[vek280-3] Systest# power 0
-[vek280-3] Systest# power 1
-[vek280-3] Systest# xsdb
+/proj/systest/bin/systest vek280-4
+[vek280-4] Systest# power 0
+[vek280-4] Systest# power 1
+[vek280-4] Systest# xsdb
 xsdb% conn
 xsdb% tar 11
 xsdb% device program /home/<your_username>/Vek280BOOT.BIN
 ```
 
-#### Console 2 — customer ELF on A72 #0
+#### Console 2a — customer ELF (first APU)
+
 ```text
 ssh muscaria17
 /opt/systest/common/bin/systest-client
-[vek280-3] Systest# xsdb
+[vek280-4] Systest# xsdb
 xsdb% conn
 xsdb% tar 6
 xsdb% rst -proc
@@ -64,11 +65,14 @@ xsdb% dow -force /home/<your_username>/vek280.elf
 xsdb% con
 ```
 
-#### Console 2 (again) — debug server ELF on a free APU
+#### Console 2b — debug server ELF (second xsdb: pick an **available** APU)
+
+Use another APU than the one running the customer app (`tar` to a free Cortex-A core; example used `7` below—confirm with `tar` in xsdb on your image).
+
 ```text
 ssh muscaria17
 /opt/systest/common/bin/systest-client
-[vek280-3] Systest# xsdb
+[vek280-4] Systest# xsdb
 xsdb% conn
 xsdb% tar 7
 xsdb% rst -proc

@@ -186,6 +186,25 @@ def _xsdb_tail_for_display(buf: str | None, max_chars: int = 12000) -> str:
     return "...[truncated — open interactive xsdb on farm for full text]\n" + t[-max_chars:]
 
 
+def _xsdb_label_command_suffix(label: str) -> str:
+    if "xsdb%" in label:
+        return label.split("xsdb%", 1)[-1].strip()
+    return label.strip()
+
+
+def _strip_leading_xsdb_echo(text: str, label: str) -> str:
+    """Drop first body line(s) when they repeat the command already implied by ``label`` (rlwrap echo)."""
+    if not (text and text.strip() and label):
+        return text
+    suffix = _xsdb_label_command_suffix(label)
+    if not suffix or suffix.endswith("…"):
+        return text
+    lines = text.strip().splitlines()
+    while lines and lines[0].strip() == suffix:
+        lines = lines[1:]
+    return "\n".join(lines).strip()
+
+
 def _append_xsdb_step(
     xsdb_log: list[str],
     label: str,
@@ -195,11 +214,43 @@ def _append_xsdb_step(
 ) -> None:
     """Buffer XSDB command output; flushed after `con` when COM0 is on, else at end."""
     text = _xsdb_tail_for_display(before_buf)
+    text = _strip_leading_xsdb_echo(text, label)
     if not text.strip():
         if skip_if_empty:
             return
         text = "(no text captured before next xsdb% prompt — same as typing the command by hand)"
     xsdb_log.append(f"{label}\n{text}\n")
+
+
+def polish_xsdb_transcript_text(s: str) -> str:
+    """Remove rlwrap/pty noise and duplicate ``conn`` / ``tar N`` / ``rst -proc`` echoes in buffered XSDB logs."""
+    if not s:
+        return s
+    t = s.replace("\r\n", "\n").replace("\r", "\n")
+    t = re.sub(r"\^J", "\n", t)
+    t = re.sub(r"(?m)^onn\s*$", "", t)
+    for _ in range(48):
+        nt = re.sub(
+            r"((?:console\d+\s+)?xsdb%\s+(conn|rst\s+-proc|tar\s+\d+))\s*\n+\2\s*(?=\n|$)",
+            r"\1\n",
+            t,
+            flags=re.IGNORECASE | re.MULTILINE,
+        )
+        if nt == t:
+            break
+        t = nt
+    for _ in range(48):
+        nt = re.sub(
+            r"(?m)^(conn|rst\s+-proc|tar\s+\d+)\s*\n+\1\s*$",
+            r"\1\n",
+            t,
+            flags=re.IGNORECASE,
+        )
+        if nt == t:
+            break
+        t = nt
+    t = _xsdb_squash_duplicate_lines(t)
+    return t
 
 
 def _flush_xsdb_transcript(
@@ -210,8 +261,9 @@ def _flush_xsdb_transcript(
     """Print buffered XSDB steps (normally once at end; may run before COM0 so UART is not buried)."""
     print(f"\n--- xsdb: {subtitle} ---", flush=True)
     if xsdb_log:
-        sys.stdout.write("\n" + "".join(xsdb_log))
-        if not xsdb_log[-1].endswith("\n"):
+        joined = polish_xsdb_transcript_text("".join(xsdb_log))
+        sys.stdout.write("\n" + joined)
+        if joined and not joined.endswith("\n"):
             sys.stdout.write("\n")
     else:
         print("(no XSDB bodies buffered)", flush=True)
@@ -407,7 +459,8 @@ def uart_reader_loop(
             break
         if not chunk:
             continue
-        acc += chunk
+        # Many UART backends emit CR-only lines; normalize so we split into logical lines.
+        acc += chunk.replace("\r\n", "\n").replace("\r", "\n")
         while "\n" in acc:
             line, acc = acc.split("\n", 1)
             ln = line.rstrip("\r").strip()
@@ -826,7 +879,7 @@ def main() -> int:
         ).strip():
             print(
                 f"[Console 3] cluster-ping ({args.board_type}) -> using farm host {second_host!r} "
-                f"for customer XSDB (override: --com0-farm-host or AIEDBG_COM0_HOST).",
+                f"for customer XSDB.",
                 flush=True,
             )
     child2: pexpect.spawn | None = None
@@ -966,6 +1019,11 @@ def main() -> int:
                 uart_stop_ev.set()
                 if uart_thread is not None:
                     uart_thread.join(timeout=min(30.0, cs + 8.0))
+                print(
+                    "\n[COM0] (console 2) `connect com0` was issued when the UART session opened "
+                    "(before customer `con` on console 3); lines below are UART during `--com0-seconds`.",
+                    flush=True,
+                )
                 print("\n" + "=" * 72, flush=True)
                 print("Console 2 (COM0) — captured lines", flush=True)
                 print("=" * 72, flush=True)
@@ -974,7 +1032,11 @@ def main() -> int:
                         for uline in uart_lines_buf:
                             print(uline, flush=True)
                     else:
-                        print("(no UART lines captured)", flush=True)
+                        print(
+                            "(no UART lines captured — try a longer --com0-seconds; COM0 may be "
+                            "CR-only, which we now normalize, or the app may print after `con`.)",
+                            flush=True,
+                        )
                 print("=" * 72 + "\n", flush=True)
                 cleanup_ssh_uart_session(uart_child, boardname)
                 uart_child = None

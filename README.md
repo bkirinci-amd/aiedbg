@@ -38,8 +38,7 @@ Go through: [buildfromsrc.md — section 2](buildfromsrc.md#2-example-applicatio
 
 ### 2.1 Deploy application to board
 
-OPTION A:
-**Terminal 1** (reproduce + hold the job until you attach debugger):
+**Terminal 1** (reproduce + hold the job until you attach debugger, or go straight to terminal 2 if board is up and have already attached application):
 ```bash
 cd /path/to/aiedbg
 aiedbg-deploy --board vek280-4 \
@@ -54,17 +53,6 @@ Leave this process running at the “Press Enter” prompt until after you finis
 ```bash
 cd /path/to/aiedbg
 aiedbg-deploy --board vek280-4
-```
-
-OPTION B: **load the application and debug server in the same command**:
-
-```bash
-cd /path/to/aiedbg
-aiedbg-deploy --board vek280-4 \
-  --boot-bin ~/Vek280BOOT.BIN \
-  --customer-elf ~/vek280.elf \
-  --elf release/resnet_debug_server_dual_apu.elf \
-  --com0-seconds 25
 ```
 
 ## 3. Walkthrough: stuck app (testkernel hang lab)
