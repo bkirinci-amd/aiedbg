@@ -48,7 +48,6 @@ aiedbg-deploy --board vek280-4 \
   --keep-alive
 ```
 
-
 Press **Enter** at keep-alive to exit systest/XSDB.
 
 ---
@@ -85,9 +84,9 @@ Direct L2 from laptop (has route): `--host 10.10.70.10`. From farm shell: `pytho
 ## E. Agent handoff (paste)
 
 ```text
-Read aiedbg/aiedbg_ai_agent.md. vek280-4 stuck after con. Debug :5555 at
-10.10.70.10. Proxy muscaria18:15555; AIEDBG_PROXY_HOST/PORT on this laptop.
-python3 -m aiedbg from this clone.
+vek280-4 stuck after con. Debug :5555 at 10.10.70.10. Farm proxy muscaria18:15555;
+set AIEDBG_PROXY_HOST / AIEDBG_PROXY_PORT on laptop (see §G). python3 -m aiedbg from clone.
+Full proxy steps: docs/examples/farm-proxy-setup.md
 ```
 
 ---
@@ -110,33 +109,51 @@ Direct L2 examples: add `--host 10.10.70.10` to each subcommand (see [docs/aie-d
 
 ## G. Farm TCP proxy + laptop
 
-**Prereq:** Board **:5555** up (**B.2** or **D.1**).
+**Canonical steps (all variants, no package on farm, paths):**  
+[docs/examples/farm-proxy-setup.md](docs/examples/farm-proxy-setup.md)
 
-**G.1** One-time on farm — **`proxy/proxy.c` is part of aiedbg** (not aiebaremetal). Missing under **`~/aiedbg`** ⇒ old/partial clone: **`git pull`**, re-clone, or **`scp …/proxy/proxy.c`**. If the farm only has a **pip** install, get the path with  
-`python3 -c "import aiedbg, pathlib; print(pathlib.Path(aiedbg.__file__).parent.parent / 'proxy' / 'proxy.c')"` then **`gcc -o ~/proxy <that-path>`**.
+**Prereq:** Board **:5555** up (**B.2** or **D.1**). Farm: `nc -vz 10.10.70.10 5555` OK.
+
+**G.0 — Repo root**  
+Not the inner Python package dir. Use the clone root where **`proxy/proxy.c`** and **`pyproject.toml`** exist (often `~/aiedbg` if you cloned there). Check: `test -f proxy/proxy.c`.
+
+**G.1 — Farm: build C forwarder**
 
 ```bash
-ssh user@muscaria18
-cd ~/aiedbg
-test -f proxy/proxy.c && gcc -o ~/proxy proxy/proxy.c
+ssh USER@FARM_HOST
+cd /path/to/aiedbg/repo/root    # G.0
+test -f proxy/proxy.c || exit 1
+gcc -O2 -Wall -o ~/aiedbg-tcp-forward proxy/proxy.c
 ```
 
-**G.2** Each session — leave running (`tmux`/`screen`)
+No clone on farm → `scp` **`proxy/proxy.c`** (and optionally **`proxy/simple_proxy.py`**) from laptop, then `gcc -o ~/aiedbg-tcp-forward ~/proxy.c` on farm. See examples doc **§2C / §2E**.
+
+**G.2 — Farm: run (keep alive in tmux)**
 
 ```bash
-~/proxy 15555 10.10.70.10 5555
+~/aiedbg-tcp-forward 15555 10.10.70.10 5555
+# args: LISTEN_PORT BOARD_L2 DEBUG_PORT
 ```
 
-**C proxy:** `./proxy <listen> <board_ip> <remote_port>` — three args; binds all interfaces. Or `proxy/simple_proxy.py` / `python3 -m aiedbg.tcp_proxy` (see [docs/examples/farm-proxy-setup.md](docs/examples/farm-proxy-setup.md)).
+```bash
+tmux new -s aiedbgproxy
+~/aiedbg-tcp-forward 15555 10.10.70.10 5555
+# detach: Ctrl+B  then  D
+```
 
-**G.3** Laptop
+**G.3 — Laptop**
 
 ```bash
-export AIEDBG_PROXY_HOST=muscaria18
+export AIEDBG_PROXY_HOST=FARM_HOST    # e.g. muscaria18
 export AIEDBG_PROXY_PORT=15555
+nc -vz "$AIEDBG_PROXY_HOST" "$AIEDBG_PROXY_PORT"
+python3 -m aiedbg --json tile list
 ```
 
-**G.4** Same *layout* as ResNet manual lab (optional): systest/XSDB (**a**), SSH `systest-client` + `connect com0` (**b**), second SSH + **`./proxy 15555 10.10.70.10 5555`** (**c**), XSDB `device program` + customer steps (**d**), COM0 (**e**). ResNet COM0 shows PHY/echo **:7**; aiedbg uses **:5555** on **10.10.70.10** and your app’s UART.
+Omit `--host` / `-t baremetal://10.10.70.10:5555` when using proxy env (those bypass proxy). Unset: `unset AIEDBG_PROXY_HOST AIEDBG_PROXY_PORT`.
+
+**G.4 — ResNet lab analogy (aiebaremetal)**  
+`example/example_ai_model/aeg/res18sw/README.MD` — same “jump host + forward” idea; ResNet uses other ports; **aiedbg** = **:5555** on **10.10.70.10**.
 
 ---
 
@@ -152,4 +169,4 @@ export AIEDBG_PROXY_PORT=15555
 - [docs/examples/farm-proxy-setup.md](docs/examples/farm-proxy-setup.md) — proxy variants  
 - **README.md** · **buildfromsrc.md** · **architecture.md**  
 
-Tests: `python3 -m pytest tests/test_simple_integration.py -v`
+Tests (from repo root): `python3 -m pytest tests/ -q`

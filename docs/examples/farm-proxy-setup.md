@@ -1,54 +1,91 @@
-# Farm TCP proxy (laptop → farm host → board :5555)
+# Farm TCP proxy — laptop → farm → board `:5555`
 
-When your laptop cannot reach the board’s L2 (**`10.10.70.10:5555`**) directly, run a TCP forwarder on a farm machine (for example **muscaria18**) and point **`aiedbg`** at that listener with **`AIEDBG_PROXY_*`**.
+Replace **`USER`**, **`FARM_HOST`** (e.g. `muscaria18`), and **`10.10.70.10`** if your board uses another L2 address.
 
-## 1. Build the C proxy on the farm
+---
 
-**`proxy/proxy.c`** ships with the **aiedbg** repo (and with recent wheels under **`site-packages/proxy/`**). From a clone that contains **`proxy/proxy.c`**:
+## Same idea as the ResNet lab proxy (different port)
+
+| ResNet18 lab (aiebaremetal) | This doc (`aiedbg`) |
+|----------------------------|---------------------|
+| Second SSH to farm, **`gcc`** **`proxy.c`**, run **`./proxy`** so the host app can talk to the board over the network | Same: a **process on the farm** listens on a port your **laptop** can reach, and **forwards TCP** to the board |
+| Your doc uses **COM / classification / other ports** | Here the back-end is always the **baremetal debug server** on **`10.10.70.10:5555`** |
+
+**What “no SSH every time” means:** you **SSH to the farm once** (or use **tmux**) to **start the forwarder** and leave it running. After that, on the **laptop** you only run **`python3 -m aiedbg`** with **`AIEDBG_PROXY_*`** — **no SSH per `aiedbg` command**.  
+(Deploying BOOT/ELF is still **XSDB / `aiedbg-deploy`** on the farm or from your usual flow — this file is only the **TCP path** for the debugger.)
+
+---
+
+## Before you start
+
+1. Debug server is up on the board (**`10.10.70.10:5555`** typically).
+2. On farm: `nc -vz 10.10.70.10 5555` works.
+3. After the forwarder runs: on laptop `nc -vz FARM_HOST 15555` works.
+
+---
+
+## Follow this path (Option 1 — clone on farm)
+
+**1. Farm — build once**
 
 ```bash
-cd /path/to/aiedbg
-gcc -o proxy proxy/proxy.c
+ssh USER@FARM_HOST
+cd ~/aiedbg
+git pull
+gcc -O2 -Wall -o ~/aiedbg-tcp-forward proxy/proxy.c
 ```
 
-You may prefer **`gcc -o ~/proxy proxy/proxy.c`** and run **`~/proxy`** instead.
-
-**Arguments (three):** **`./proxy <listen_port> <board_ip_or_host> <remote_port>`**
-
-Example — listen on **15555** on all interfaces, forward to the board debug server:
+If **`proxy/proxy.c`** is missing after **`git pull`**, copy it from your laptop then on farm **`gcc -O2 -Wall -o ~/aiedbg-tcp-forward ~/proxy.c`**:
 
 ```bash
-./proxy 15555 10.10.70.10 5555
+# laptop
+scp /path/to/aiedbg/proxy/proxy.c USER@FARM_HOST:~/proxy.c
 ```
 
-If **`proxy/proxy.c`** is missing, **`git pull`** in the clone, **`scp`** the file from your dev tree, or locate the wheel copy:
+**2. Farm — start forwarder and leave it running**
 
 ```bash
-python3 -c "import aiedbg, pathlib; print(pathlib.Path(aiedbg.__file__).parent.parent / 'proxy' / 'proxy.c')"
+ssh USER@FARM_HOST
+tmux new -s aiedbgproxy
+~/aiedbg-tcp-forward 15555 10.10.70.10 5555
 ```
 
-## 2. Python alternatives (same topology)
+Detach tmux: **Ctrl+B** then **D**. Reattach later: `tmux attach -t aiedbgproxy`  
+Meaning: **listen `15555` on the farm** → **forward to board `10.10.70.10:5555`**.
+
+**3. Laptop — every `aiedbg` session (no SSH for these commands)**
 
 ```bash
-python3 /path/to/aiedbg/proxy/simple_proxy.py 0.0.0.0:15555 10.10.70.10:5555
-```
-
-```bash
-python3 -m aiedbg.tcp_proxy --listen 0.0.0.0:15555 --remote 10.10.70.10:5555
-```
-
-## 3. Laptop: env vars for **`aiedbg`**
-
-```bash
-export AIEDBG_PROXY_HOST=muscaria18
+export AIEDBG_PROXY_HOST=FARM_HOST
 export AIEDBG_PROXY_PORT=15555
+python3 -m aiedbg --json tile list
 ```
 
-Then run **`aiedbg`** / **`python3 -m aiedbg`** **without** **`--host`** targeting the board — traffic goes to **`$AIEDBG_PROXY_HOST:$AIEDBG_PROXY_PORT`**, which relays to **`:5555`** on the board.
+Do **not** use **`--host 10.10.70.10`** or **`-t baremetal://10.10.70.10:5555`** if you want traffic to go **through** the proxy (those talk straight to the board).
 
-**Override:** explicit **`--host`** / **`--target`** wins over **`AIEDBG_PROXY_*`** (direct TCP to that host).
+Stop using the proxy: `unset AIEDBG_PROXY_HOST AIEDBG_PROXY_PORT`
 
-## 4. References
+---
 
-- **[PROCESS_CHANGES_AND_TESTING.md](../../PROCESS_CHANGES_AND_TESTING.md)** — section **G** (farm proxy + laptop).
-- **`aiedbg/__main__.py`** help epilog points here; there is **no** **`aiedbg proxy`** subcommand.
+## Alternatives (only if you prefer not to use the C binary)
+
+- **Python relay (needs `aiedbg` on farm):**  
+  `python3 -m aiedbg.tcp_proxy --listen 0.0.0.0:15555 --remote 10.10.70.10:5555`
+- **`socat`:**  
+  `socat TCP-LISTEN:15555,fork,reuseaddr TCP:10.10.70.10:5555`
+- **From clone, no compile:**  
+  `cd ~/aiedbg && python3 proxy/simple_proxy.py 0.0.0.0:15555 10.10.70.10:5555`
+
+---
+
+## If it breaks
+
+- **`gcc: proxy/proxy.c: No such file`** → wrong branch / old clone: **`git pull`**, or **`scp`** `proxy.c` to **`~/proxy.c`** and **`gcc … ~/proxy.c`**.
+- **`Connection refused`** from laptop → forwarder not running, or listen was **`127.0.0.1`** only → use **`0.0.0.0`** in the alternatives above, or keep the **C** forwarder from step 1.
+
+---
+
+## See also
+
+- [PROCESS_CHANGES_AND_TESTING.md](../../PROCESS_CHANGES_AND_TESTING.md) §G  
+- `aiedbg/__main__.py` — `AIEDBG_PROXY_HOST` / `AIEDBG_PROXY_PORT` (default **`15555`**)
