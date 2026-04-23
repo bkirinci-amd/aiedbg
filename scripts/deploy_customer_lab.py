@@ -5,14 +5,14 @@
 ``--no-power``) → ``xsdb`` → ``conn`` → ``tar <program>`` (default 11) → ``device program`` BOOT.BIN.
 
 **Console 2 (UART-only SSH, optional):** When ``--com0-seconds`` > 0 and a second farm host is used:
-``ssh <uart-host>`` → ``systest-client`` → ``connect com0`` **before** console 3 opens. The same thread
-non-blocking-slurps COM0 after customer ``tar`` / ``rst`` / ``dow`` / ``con``, then reads for ``--com0-seconds``
-wall-clock after ``con`` via ``uart_collect_lines_for_seconds``. Default ``--uart-farm-host`` is the same host as
-console 3; set ``--uart-farm-host`` / ``AIEDBG_UART_HOST`` to a different machine if required.
+``ssh <uart-host>`` → ``systest-client`` → ``connect com0`` **before** console 3 opens. A **background reader**
+(``uart_reader_loop``) drains the COM0 PTY while console 3 runs customer ``tar`` / ``rst`` / ``dow`` / ``con``, then
+during ``--com0-seconds`` of wall-clock sleep after that sequence (same timing as ``main``). Default ``--uart-farm-host``
+is the same host as console 3; set ``--uart-farm-host`` / ``AIEDBG_UART_HOST`` to a different machine if required.
 
 **Console 3 (customer XSDB SSH):** ``--com0-farm-host`` / ``AIEDBG_SECOND_CLIENT_HOST`` /
 ``AIEDBG_COM0_HOST`` / cluster-ping → ``ssh`` → ``systest-client`` → ``xsdb`` → ``conn`` → ``tar <apu>``
-→ ``rst -proc`` → ``dow -force`` → ``con``. COM0 capture (split path) starts after ``tar`` and continues through ``con``.
+→ ``rst -proc`` → ``dow -force`` → ``con``.
 
 If ``--com0-seconds`` is 0, a single second SSH session runs customer XSDB only (no dedicated UART host).
 
@@ -436,67 +436,35 @@ def _print_systest_client_expect_pause(console_tag: str, boardname: str) -> None
     )
 
 
-def uart_slurp_nonblocking(
-    uart_ch: pexpect.spawn,
+def uart_reader_loop(
+    child: pexpect.spawn,
     lines_out: list[str],
     lock: threading.Lock,
-    *,
-    max_rounds: int = 96,
+    stop_event: threading.Event,
 ) -> None:
-    """Drain PS UART already in the COM0 PTY (burst of short non-blocking reads).
-
-    Called after each customer XSDB step so ``tar`` / ``con`` output that arrived while the prior
-    ``expect`` blocked is less likely to sit unread until the post-``con`` collect window.
-    """
-    for _ in range(max_rounds):
+    """Background reader for console-2 COM0 (pexpect child must only be read here until stopped)."""
+    acc = ""
+    while not stop_event.is_set():
         try:
-            chunk = uart_ch.read_nonblocking(16384, timeout=0.02)
-        except pexpect.TIMEOUT:
-            break
-        except (pexpect.EOF, Exception):
-            break
-        if not chunk:
-            break
-        with lock:
-            lines_out.append(chunk)
-
-
-def uart_collect_lines_for_seconds(
-    uart_ch: pexpect.spawn,
-    lines_out: list[str],
-    lock: threading.Lock,
-    wall_seconds: float,
-) -> None:
-    """Read COM0 for ``wall_seconds`` wall-clock; append each ``read_nonblocking`` chunk verbatim.
-
-    Same thread as ``uart_ch`` (pexpect is not thread-safe for parallel readers).
-    """
-    deadline = time.monotonic() + float(wall_seconds)
-    while time.monotonic() < deadline:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            break
-        to = min(0.2, max(0.02, remaining))
-        try:
-            chunk = uart_ch.read_nonblocking(16384, timeout=to)
+            chunk = child.read_nonblocking(8192, timeout=0.35)
         except pexpect.TIMEOUT:
             continue
         except (pexpect.EOF, Exception):
             break
-        if chunk:
-            with lock:
-                lines_out.append(chunk)
-    for _ in range(64):
-        try:
-            chunk = uart_ch.read_nonblocking(16384, timeout=0.02)
-        except pexpect.TIMEOUT:
-            break
-        except (pexpect.EOF, Exception):
-            break
         if not chunk:
-            break
+            continue
+        # Many UART backends emit CR-only lines; normalize so we split into logical lines.
+        acc += chunk.replace("\r\n", "\n").replace("\r", "\n")
+        while "\n" in acc:
+            line, acc = acc.split("\n", 1)
+            ln = line.rstrip("\r").strip()
+            if ln:
+                with lock:
+                    lines_out.append(ln)
+    tail = acc.rstrip("\r\n").strip()
+    if tail:
         with lock:
-            lines_out.append(chunk)
+            lines_out.append(tail)
 
 
 def _enter_com0_only(child: pexpect.spawn, board_prompt: str, console_tag: str = "2") -> None:
@@ -505,7 +473,7 @@ def _enter_com0_only(child: pexpect.spawn, board_prompt: str, console_tag: str =
     t = (console_tag or "2").strip() or "2"
     print(f"[Console {t}] connect com0", flush=True)
     child.sendline("connect com0")
-    time.sleep(0.15)
+    time.sleep(0.45)
     try:
         child.expect(
             [
@@ -683,38 +651,11 @@ def run_second_console_customer_xsdb(
     com0_seconds: float = 0.0,
     mirror_stdout: bool,
     transcript_tag: str = "console2",
-    parallel_uart_wall_seconds: float = 0.0,
-    parallel_uart_host: str | None = None,
-    parallel_uart_user: str = "",
-    parallel_uart_lines_out: list[str] | None = None,
-    parallel_uart_lock: threading.Lock | None = None,
-    parallel_uart_child: pexpect.spawn | None = None,
 ) -> tuple[bool, str | None]:
-    """Customer XSDB: ``conn`` → ``tar`` → ``rst`` → ``dow`` → ``con``.
-
-    Optional split COM0: pass ``parallel_uart_child`` (already ``connect com0``), ``parallel_uart_*``
-    list/lock (raw read chunks; ``"".join(...)``), and ``parallel_uart_wall_seconds`` > 0. The same thread
-    slurps COM0 after each of ``tar`` / ``rst`` / ``dow`` / ``con``, then runs ``uart_collect_lines_for_seconds``
-    for ``parallel_uart_wall_seconds`` after ``con``.
-    """
-    _ = parallel_uart_host
-    _ = parallel_uart_user
+    """Customer XSDB: ``conn`` → ``tar`` → ``rst`` → ``dow`` → ``con``; optional COM0 after ``con`` on same PTY."""
     lab = (transcript_tag or "console2").strip() or "console2"
     board_prompt = rf"\[{re.escape(boardname)}\]\s*Systest[#>]"
-    uart_ch: pexpect.spawn | None = parallel_uart_child
     try:
-        use_parallel = (
-            float(parallel_uart_wall_seconds) > 0.0
-            and parallel_uart_lines_out is not None
-            and parallel_uart_lock is not None
-        )
-        if use_parallel and uart_ch is None:
-            return (
-                False,
-                f"{lab}: split COM0 capture needs parallel_uart_child "
-                "(open console 2 UART before console 3)",
-            )
-
         child.logfile_read = sys.stdout if mirror_stdout else None
         child.sendline("conn")
         child.expect(r"xsdb%", timeout=30)
@@ -724,19 +665,11 @@ def run_second_console_customer_xsdb(
         child.expect(r"xsdb%", timeout=30)
         _append_xsdb_step(xsdb_log, f"{lab} xsdb% tar {apu_tar}", child.before, skip_if_empty=True)
 
-        if use_parallel and uart_ch is not None and parallel_uart_lock is not None and parallel_uart_lines_out is not None:
-            with parallel_uart_lock:
-                parallel_uart_lines_out.clear()
-            uart_slurp_nonblocking(uart_ch, parallel_uart_lines_out, parallel_uart_lock)
-
         child.sendline("rst -proc")
         child.expect(r"xsdb%", timeout=30)
         if _xsdb_output_failed(child.before or ""):
             return False, f"{lab} rst -proc reported an XSDB error"
         _append_xsdb_step(xsdb_log, f"{lab} xsdb% rst -proc", child.before, skip_if_empty=True)
-
-        if use_parallel and uart_ch is not None and parallel_uart_lock is not None and parallel_uart_lines_out is not None:
-            uart_slurp_nonblocking(uart_ch, parallel_uart_lines_out, parallel_uart_lock)
 
         child.sendline(f"dow -force {elf_path}")
         idx = child.expect([r"xsdb%", pexpect.TIMEOUT], timeout=120)
@@ -746,26 +679,11 @@ def run_second_console_customer_xsdb(
             return False, f"{lab} dow reported an XSDB error"
         _append_xsdb_step(xsdb_log, f"{lab} xsdb% dow -force …", child.before, skip_if_empty=True)
 
-        if use_parallel and uart_ch is not None and parallel_uart_lock is not None and parallel_uart_lines_out is not None:
-            uart_slurp_nonblocking(uart_ch, parallel_uart_lines_out, parallel_uart_lock)
-
         child.sendline("con")
         child.expect(r"xsdb%", timeout=30)
         _append_xsdb_step(xsdb_log, f"{lab} xsdb% con", child.before, skip_if_empty=True)
 
-        if use_parallel and uart_ch is not None:
-            if parallel_uart_lock is not None and parallel_uart_lines_out is not None:
-                uart_slurp_nonblocking(uart_ch, parallel_uart_lines_out, parallel_uart_lock)
-            uart_collect_lines_for_seconds(
-                uart_ch,
-                parallel_uart_lines_out,
-                parallel_uart_lock,
-                float(parallel_uart_wall_seconds),
-            )
-            cleanup_ssh_uart_session(uart_ch, boardname)
-            uart_ch = None
-
-        settle = max(0.05, float(com0_seconds))
+        settle = max(0.5, float(com0_seconds))
         try:
             child.logfile_read = None
         except Exception:
@@ -789,11 +707,6 @@ def run_second_console_customer_xsdb(
     except Exception as e:
         return False, f"{lab} XSDB exception: {e}"
     finally:
-        if uart_ch is not None:
-            try:
-                cleanup_ssh_uart_session(uart_ch, boardname)
-            except Exception:
-                pass
         try:
             child.logfile_read = None
         except Exception:
@@ -877,8 +790,8 @@ def main() -> int:
         default=20.0,
         metavar="SEC",
         help="When a second farm host is used: if SEC > 0, open console-2 `connect com0` before console-3 "
-        "XSDB, run customer load, then capture PS UART for SEC wall-clock seconds **after** customer `con`; "
-        "print transcript at end. If SEC is 0, one SSH for customer XSDB only (no UART host). Default 20.",
+        "XSDB; a background reader captures PS UART during the customer load and for SEC wall-clock seconds "
+        "after `con` (same as ``main``). If SEC is 0, one SSH for customer XSDB only (no UART host). Default 20.",
     )
     p.add_argument(
         "--com0-user",
@@ -1072,6 +985,14 @@ def main() -> int:
                         child_obj=child,
                     )
                     return 1
+                uart_stop_ev = threading.Event()
+                uart_thread = threading.Thread(
+                    target=uart_reader_loop,
+                    args=(uart_child, uart_lines_buf, uart_lock, uart_stop_ev),
+                    daemon=True,
+                    name="aiedbg-uart-com0",
+                )
+                uart_thread.start()
                 print(
                     f"[Step 3] Console 3: ssh → {second_host} → systest-client → xsdb → customer load …",
                     flush=True,
@@ -1080,6 +1001,13 @@ def main() -> int:
                     boardname, second_host, ssh_u, 0.0, console_label="3"
                 )
                 if child2 is None:
+                    uart_stop_ev.set()
+                    try:
+                        uart_thread.join(timeout=5)
+                    except Exception:
+                        pass
+                    uart_thread = None
+                    uart_stop_ev = None
                     cleanup_ssh_uart_session(uart_child, boardname)
                     uart_child = None
                     cleanup_systest_session(child, board_prompt)
@@ -1098,14 +1026,15 @@ def main() -> int:
                     com0_seconds=0.0,
                     mirror_stdout=bool(args.com0_live),
                     transcript_tag="console3",
-                    parallel_uart_wall_seconds=cs,
-                    parallel_uart_host=uart_host,
-                    parallel_uart_user=ssh_u,
-                    parallel_uart_lines_out=uart_lines_buf,
-                    parallel_uart_lock=uart_lock,
-                    parallel_uart_child=uart_child,
                 )
                 if not ok_c2:
+                    uart_stop_ev.set()
+                    try:
+                        uart_thread.join(timeout=5)
+                    except Exception:
+                        pass
+                    uart_thread = None
+                    uart_stop_ev = None
                     cleanup_ssh_xsdb_session(child2, boardname)
                     child2 = None
                     try:
@@ -1116,6 +1045,18 @@ def main() -> int:
                     cleanup_systest_session(child, board_prompt)
                     _fail(err_c2 or "console 3 customer load failed", show_manual=True, child_obj=child)
                     return 1
+                time.sleep(cs)
+                uart_stop_ev.set()
+                try:
+                    uart_thread.join(timeout=min(30.0, cs + 8.0))
+                except Exception:
+                    pass
+                uart_thread = None
+                uart_stop_ev = None
+                try:
+                    cleanup_ssh_uart_session(uart_child, boardname)
+                except Exception:
+                    pass
                 uart_child = None
             else:
                 child2 = spawn_ssh_systest_xsdb(boardname, second_host, ssh_u, 0.0, console_label="3")
@@ -1230,7 +1171,7 @@ def main() -> int:
 
         if second_host and uart_split_mode:
             with uart_lock:
-                blob = "".join(uart_lines_buf)
+                blob = "\n".join(uart_lines_buf)
             print(
                 "\n[COM0] console 2 — PS UART (`tar`…`con` slurps + `--com0-seconds` after `con`)",
                 flush=True,

@@ -142,9 +142,13 @@ void handle_connection(int client_fd, const char* remote_host, int remote_port) 
         return;
     }
 
-    // Detach threads so they clean up automatically
-    pthread_detach(thread1);
-    pthread_detach(thread2);
+    /* Must join before returning: the fork() child calls exit(0) right after
+     * handle_connection(). Detached threads would be killed immediately, RST
+     * the client, and never complete the relay. */
+    pthread_join(thread1, NULL);
+    pthread_join(thread2, NULL);
+    pthread_mutex_destroy(&ctx->close_mutex);
+    free(ctx);
 }
 
 int main(int argc, char* argv[]) {

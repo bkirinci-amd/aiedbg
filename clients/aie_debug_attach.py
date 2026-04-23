@@ -422,13 +422,12 @@ def _print_uart_com0_capture_deferred(
 ) -> None:
     """Print buffered console-2 COM0 (split-UART path); call once after console 3 XSDB flush or on exit.
 
-    ``uart_lines`` holds raw ``read_nonblocking`` chunks: non-blocking slurps after customer ``tar`` /
-    ``rst`` / ``dow`` / ``con``, then ``uart_collect_lines_for_seconds`` for ``--com0-seconds`` after ``con``.
-    Always emits a short console-2 COM0 section so logs match the lab (see ``main`` branch behavior).
+    ``uart_lines`` holds logical UART lines from ``uart_reader_loop`` (``main`` branch): CR/LF normalized,
+    one list entry per non-empty line. Always emits the same COM0 section headers as the lab script.
     """
     with uart_lock:
         lines_copy = list(uart_lines)
-    blob = "".join(lines_copy)
+    blob = "\n".join(lines_copy)
     print(
         "\n[COM0] console 2 — PS UART (`tar`…`con` slurps + `--com0-seconds` after `con`)",
         flush=True,
@@ -2284,6 +2283,21 @@ def main():
                     print("[ERROR] Could not open console 3 (SSH / systest-client / xsdb).", flush=True)
                     cleanup_systest_session(child, board_prompt)
                     sys.exit(1)
+                with uart_capture_lock:
+                    uart_captured_lines.clear()
+                uart_reader_stop = threading.Event()
+                uart_reader_thread = threading.Thread(
+                    target=lab_mod.uart_reader_loop,
+                    args=(
+                        uart_pexpect_child,
+                        uart_captured_lines,
+                        uart_capture_lock,
+                        uart_reader_stop,
+                    ),
+                    daemon=True,
+                    name="aiedbg-uart-com0",
+                )
+                uart_reader_thread.start()
                 ok_c2, err_c2 = lab_mod.run_second_console_customer_xsdb(
                     second_xsdb_child,
                     ct,
@@ -2293,14 +2307,15 @@ def main():
                     com0_seconds=0.0,
                     mirror_stdout=bool(args.com0_live),
                     transcript_tag="console3",
-                    parallel_uart_wall_seconds=com0_capture_seconds,
-                    parallel_uart_host=uart_host,
-                    parallel_uart_user=com0_ssh_user,
-                    parallel_uart_lines_out=uart_captured_lines,
-                    parallel_uart_lock=uart_capture_lock,
-                    parallel_uart_child=uart_pexpect_child,
                 )
                 if not ok_c2:
+                    uart_reader_stop.set()
+                    try:
+                        uart_reader_thread.join(timeout=5)
+                    except Exception:
+                        pass
+                    uart_reader_thread = None
+                    uart_reader_stop = None
                     lab_mod.cleanup_ssh_xsdb_session(second_xsdb_child, boardname)
                     second_xsdb_child = None
                     try:
@@ -2311,6 +2326,18 @@ def main():
                     print(f"[ERROR] {err_c2}", flush=True)
                     cleanup_systest_session(child, board_prompt)
                     sys.exit(1)
+                time.sleep(com0_capture_seconds)
+                uart_reader_stop.set()
+                try:
+                    uart_reader_thread.join(timeout=min(30.0, com0_capture_seconds + 8.0))
+                except Exception:
+                    pass
+                uart_reader_thread = None
+                uart_reader_stop = None
+                try:
+                    lab_mod.cleanup_ssh_uart_session(uart_pexpect_child, boardname)
+                except Exception:
+                    pass
                 uart_pexpect_child = None
                 pending_uart_com0_transcript = True
                 print("[Step 2b] Customer app running on A72 #0 (console 3 XSDB).", flush=True)
