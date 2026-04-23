@@ -10,7 +10,7 @@
 - **`aiedbg/baremetal.py`** + **`python3 -m aiedbg`** — primary CLI and `--json` (see [aiedbg-cli-spec.md](aiedbg-cli-spec.md)).
 - **`clients/resnet_binary_client.py`** — standalone client; copied to farm **`~/`** by deploy for probes; optional for agents if they use **`aiedbg`** instead.
 
-**Quick index:** [README.md](../../README.md) · [buildfromsrc.md](../../buildfromsrc.md) · [architecture.md](../../architecture.md) · [README.md in this folder](README.md).
+**Quick index:** [PROCESS_CHANGES_AND_TESTING.md](../../PROCESS_CHANGES_AND_TESTING.md) · [README.md](../../README.md) · [buildfromsrc.md](../../buildfromsrc.md) · [architecture.md](../../architecture.md) · [README.md in this folder](README.md).
 
 ---
 

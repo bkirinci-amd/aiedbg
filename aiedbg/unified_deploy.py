@@ -105,7 +105,8 @@ def main() -> int:
         "``--customer-only`` runs deploy_customer_lab.py (same BOOT + customer, no attach).",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="Farm host for verification SSH is resolved from --board (cluster-ping). "
-        "After reproduce-only, run ``aiedbg-deploy --board BOARD`` again for :5555.",
+        "After reproduce-only, run ``aiedbg-deploy --board BOARD`` again for :5555. "
+        "Local ``aiedbg`` through a farm TCP proxy: docs/examples/farm-proxy-setup.md.",
     )
     p.add_argument("--board", required=True, help="Systest board name (e.g. vek280-4)")
     p.add_argument(
@@ -173,8 +174,9 @@ def main() -> int:
         type=float,
         default=20.0,
         metavar="SEC",
-        help="With a console-3 host: if SEC > 0, dedicated console-2 COM0 + wait SEC seconds then print UART; "
-        "if SEC is 0, one SSH for customer XSDB only (default 20).",
+        help="With a console-3 host: if SEC > 0, console-2 COM0 reads UART after customer `tar`/`rst`/`dow`/`con` "
+        "plus up to SEC seconds after `con` (early end on silence), print when non-empty; SEC is 0 → one SSH for "
+        "customer XSDB only (default 20).",
     )
     p.add_argument(
         "--com0-user",

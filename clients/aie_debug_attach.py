@@ -393,8 +393,6 @@ def _flush_xsdb_buf(xsdb_log: list[str], *, subtitle: str) -> None:
         sys.stdout.write("\n" + joined)
         if joined and not joined.endswith("\n"):
             sys.stdout.write("\n")
-    else:
-        print("(no XSDB bodies buffered)", flush=True)
     print("---", flush=True)
 
 
@@ -416,6 +414,37 @@ def _load_deploy_customer_lab_mod(repo_root: str):
     spec.loader.exec_module(mod)
     _deploy_customer_lab_mod = mod
     return mod
+
+
+def _print_uart_com0_capture_deferred(
+    uart_lines: list[str],
+    uart_lock: threading.Lock,
+) -> None:
+    """Print buffered console-2 COM0 (split-UART path); call once after console 3 XSDB flush or on exit.
+
+    ``uart_lines`` holds raw ``read_nonblocking`` chunks: non-blocking slurps after customer ``tar`` /
+    ``rst`` / ``dow`` / ``con``, then ``uart_collect_lines_for_seconds`` for ``--com0-seconds`` after ``con``.
+    Always emits a short console-2 COM0 section so logs match the lab (see ``main`` branch behavior).
+    """
+    with uart_lock:
+        lines_copy = list(uart_lines)
+    blob = "".join(lines_copy)
+    print(
+        "\n[COM0] console 2 — PS UART (`tar`…`con` slurps + `--com0-seconds` after `con`)",
+        flush=True,
+    )
+    print("---", flush=True)
+    if blob.strip():
+        sys.stdout.write(blob)
+        if not blob.endswith("\n"):
+            sys.stdout.write("\n")
+        sys.stdout.flush()
+    else:
+        print(
+            "(no bytes captured — try longer `--com0-seconds`, confirm `connect com0`, app prints to PS UART.)",
+            flush=True,
+        )
+    print("---", flush=True)
 
 
 _DOW_FAILURE = re.compile(
@@ -895,10 +924,7 @@ def run_full_verification(board_ip, initial_state, post_deploy_targets,
     }
 
     if farm_host:
-        print(
-            f"[Verify] Ping/TCP/protocol from farm host {farm_host!r} "
-            f"(board subnet often not reachable from this machine)."
-        )
+        print(f"[Verify] Ping/TCP/protocol from farm host {farm_host!r}.")
 
     # Layer 1: Network reachability (L3)
     result['network_reachable'] = verify_board_reachability(
@@ -1549,9 +1575,9 @@ Examples:
         type=float,
         default=20.0,
         metavar='SEC',
-        help='With --boot-bin and a console-3 host: if SEC > 0, open dedicated console-2 COM0, wait SEC '
-             'seconds after customer `con`, then print UART; if SEC is 0, one SSH session for customer '
-             'XSDB only. Default %(default)s.',
+        help='With --boot-bin and a console-3 host: if SEC > 0, open dedicated console-2 COM0, read UART '
+             'after customer `tar`/`rst`/`dow`/`con` plus SEC seconds after `con`, print under console 3 '
+             'when non-empty; if SEC is 0, one SSH session for customer XSDB only. Default %(default)s.',
     )
     deploy_group.add_argument(
         '--com0-user',
@@ -2112,24 +2138,13 @@ def main():
             except OSError as exc:
                 print(f"[ERROR] Could not load deploy_customer_lab helpers: {exc}", flush=True)
                 sys.exit(2)
-            print(
-                f"\n[Step 1] Manual-equivalent path: ssh → {host_c2} → systest-client → xsdb "
-                f"(board `{boardname}`)…",
-                flush=True,
-            )
+            print(f"\n[Step 1] ssh {host_c2} → systest-client → xsdb (`{boardname}`)", flush=True)
             child = lab_early.spawn_ssh_systest_xsdb(
                 boardname, host_c2, com0_ssh_user, 0.0, console_label="1"
             )
             if child is None:
                 sys.exit(1)
             farm_ssh_primary_session = True
-            print(
-                "  [INFO] Next: Step 3 `source` TCL runs `conn` + `targets` (same as manual `xsdb% conn`). "
-                "Step 5 / `deploy_elf_to_core` runs `conn` again, `tar` to chosen APU, `rst -proc`, "
-                "`dow -force` debugger ELF, `con`. Ensure ~/aie_debug_targets.txt is shared (NFS home) "
-                "if this driver runs off the farm.",
-                flush=True,
-            )
     else:
         print("Error: internal — expected --elf or --boot-bin after validation.", flush=True)
         sys.exit(2)
@@ -2147,6 +2162,7 @@ def main():
     uart_reader_stop: threading.Event | None = None
     uart_captured_lines: list[str] = []
     uart_capture_lock = threading.Lock()
+    pending_uart_com0_transcript = False
 
     if not boot_bin_path and not farm_ssh_primary_session:
         print("[Step 2] Opening XSDB...")
@@ -2240,6 +2256,10 @@ def main():
                         f"[Console 3] customer XSDB SSH host: {second_host!r}",
                         flush=True,
                     )
+                print(
+                    "[Step 2b] Console 2: ssh → systest-client → `connect com0` (before console 3 XSDB).",
+                    flush=True,
+                )
                 uart_pexpect_child = lab_mod.spawn_ssh_systest_uart_only(
                     boardname, uart_host, com0_ssh_user
                 )
@@ -2250,19 +2270,6 @@ def main():
                     )
                     cleanup_systest_session(child, board_prompt)
                     sys.exit(1)
-                uart_reader_stop = threading.Event()
-                uart_reader_thread = threading.Thread(
-                    target=lab_mod.uart_reader_loop,
-                    args=(
-                        uart_pexpect_child,
-                        uart_captured_lines,
-                        uart_capture_lock,
-                        uart_reader_stop,
-                    ),
-                    daemon=True,
-                    name="aiedbg-uart-com0",
-                )
-                uart_reader_thread.start()
                 print(
                     f"[Step 2b] Console 3: ssh → {second_host} → systest-client → xsdb "
                     f"→ customer load (tar {ct}) …",
@@ -2272,9 +2279,6 @@ def main():
                     boardname, second_host, com0_ssh_user, 0.0, console_label="3"
                 )
                 if second_xsdb_child is None:
-                    uart_reader_stop.set()
-                    if uart_reader_thread is not None:
-                        uart_reader_thread.join(timeout=5)
                     lab_mod.cleanup_ssh_uart_session(uart_pexpect_child, boardname)
                     uart_pexpect_child = None
                     print("[ERROR] Could not open console 3 (SSH / systest-client / xsdb).", flush=True)
@@ -2289,44 +2293,26 @@ def main():
                     com0_seconds=0.0,
                     mirror_stdout=bool(args.com0_live),
                     transcript_tag="console3",
+                    parallel_uart_wall_seconds=com0_capture_seconds,
+                    parallel_uart_host=uart_host,
+                    parallel_uart_user=com0_ssh_user,
+                    parallel_uart_lines_out=uart_captured_lines,
+                    parallel_uart_lock=uart_capture_lock,
+                    parallel_uart_child=uart_pexpect_child,
                 )
                 if not ok_c2:
-                    uart_reader_stop.set()
-                    if uart_reader_thread is not None:
-                        uart_reader_thread.join(timeout=5)
                     lab_mod.cleanup_ssh_xsdb_session(second_xsdb_child, boardname)
                     second_xsdb_child = None
-                    lab_mod.cleanup_ssh_uart_session(uart_pexpect_child, boardname)
+                    try:
+                        lab_mod.cleanup_ssh_uart_session(uart_pexpect_child, boardname)
+                    except Exception:
+                        pass
                     uart_pexpect_child = None
                     print(f"[ERROR] {err_c2}", flush=True)
                     cleanup_systest_session(child, board_prompt)
                     sys.exit(1)
-                time.sleep(com0_capture_seconds)
-                uart_reader_stop.set()
-                if uart_reader_thread is not None:
-                    uart_reader_thread.join(timeout=min(30.0, com0_capture_seconds + 8.0))
-                print(
-                    "\n[COM0] (console 2) `connect com0` was issued when the UART session opened "
-                    "(before customer `con` on console 3); lines below are UART during `--com0-seconds`.",
-                    flush=True,
-                )
-                print("\n--- com0 (console 2) capture ---", flush=True)
-                with uart_capture_lock:
-                    if uart_captured_lines:
-                        for uline in uart_captured_lines:
-                            print(uline, flush=True)
-                    else:
-                        print(
-                            "(no UART lines captured — COM0 often uses CR-only lines; try a longer "
-                            "`--com0-seconds` or confirm `connect com0` and that the app prints before "
-                            "the capture window ends.)",
-                            flush=True,
-                        )
-                print("---", flush=True)
-                lab_mod.cleanup_ssh_uart_session(uart_pexpect_child, boardname)
                 uart_pexpect_child = None
-                uart_reader_thread = None
-                uart_reader_stop = None
+                pending_uart_com0_transcript = True
                 print("[Step 2b] Customer app running on A72 #0 (console 3 XSDB).", flush=True)
             else:
                 print(
@@ -2398,9 +2384,13 @@ def main():
             else "BOOT + customer (console1 only)",
         )
         xsdb_buf.clear()
-        if second_xsdb_child is not None and xsdb_buf2:
-            _flush_xsdb_buf(xsdb_buf2, subtitle="console 3: customer (conn through con)")
-            xsdb_buf2.clear()
+        if second_xsdb_child is not None:
+            if xsdb_buf2:
+                _flush_xsdb_buf(xsdb_buf2, subtitle="console 3: customer (conn through con)")
+                xsdb_buf2.clear()
+            if pending_uart_com0_transcript:
+                _print_uart_com0_capture_deferred(uart_captured_lines, uart_capture_lock)
+                pending_uart_com0_transcript = False
         # Console 3 customer XSDB; close it before further XSDB on console 1.
         if second_xsdb_child is not None:
             try:
@@ -2410,10 +2400,7 @@ def main():
                 pass
             second_xsdb_child = None
     else:
-        _flush_xsdb_buf(
-            xsdb_buf,
-            subtitle="XSDB (initial shell before TCL targets query)",
-        )
+        _flush_xsdb_buf(xsdb_buf, subtitle="XSDB (pre-targets)")
 
     child.logfile_read = sys.stdout
 
@@ -2446,6 +2433,9 @@ def main():
                 lm.cleanup_ssh_xsdb_session(second_xsdb_child, boardname)
             except Exception:
                 pass
+        if pending_uart_com0_transcript:
+            _print_uart_com0_capture_deferred(uart_captured_lines, uart_capture_lock)
+            pending_uart_com0_transcript = False
         cleanup_primary_xsdb_session(
             child, board_prompt, boardname, repo_root, farm_ssh_primary=farm_ssh_primary_session
         )
@@ -2493,6 +2483,9 @@ def main():
                 lm.cleanup_ssh_xsdb_session(second_xsdb_child, boardname)
             except Exception:
                 pass
+        if pending_uart_com0_transcript:
+            _print_uart_com0_capture_deferred(uart_captured_lines, uart_capture_lock)
+            pending_uart_com0_transcript = False
         cleanup_primary_xsdb_session(
             child, board_prompt, boardname, repo_root, farm_ssh_primary=farm_ssh_primary_session
         )
@@ -2510,8 +2503,18 @@ def main():
         )
 
     if boot_bin_path and not args.elf:
+        if pending_uart_com0_transcript:
+            _print_uart_com0_capture_deferred(uart_captured_lines, uart_capture_lock)
+            pending_uart_com0_transcript = False
         print("\n[Done] Reproduce deploy finished.", flush=True)
-        finish_systest_session(child, board_prompt, args.keep_alive)
+        finish_systest_session(
+            child,
+            board_prompt,
+            args.keep_alive,
+            boardname=boardname,
+            repo_root=repo_root,
+            farm_ssh_primary=farm_ssh_primary_session,
+        )
         sys.exit(0)
 
     if boot_bin_path and args.elf:
@@ -2540,11 +2543,7 @@ def main():
 
     if not boot_bin_path:
         if farm_ssh_primary_session:
-            print(
-                "\n[Step 5] Debug-server `dow` on this farm SSH → systest-client → xsdb session "
-                "(`conn`, `tar`, `rst -proc`, `dow -force`, `con`) — same PTY as Step 3; no second SSH.",
-                flush=True,
-            )
+            print("\n[Step 5] Debug-server load on same XSDB session as Step 3.", flush=True)
             attach_xsdb_child = None
         else:
             host_c2, _fc2 = resolve_console2_farm_host(args, boardname)
@@ -2605,11 +2604,7 @@ def main():
                 flush=True,
             )
         if refresh_tcl_ok and xsdb_engine.isalive():
-            print(
-                "\n[Step 5b] XSDB targets after debug-server attach "
-                "(same listing style as Step 3; use this to confirm Cortex-A72 #0 / #1)...",
-                flush=True,
-            )
+            print("\n[Step 5b] XSDB targets after debug-server attach...", flush=True)
             xsdb_engine.logfile_read = sys.stdout
             xsdb_engine.sendline(f"source {refresh_tcl_path}")
             idx = xsdb_engine.expect([r"===TARGETS_END===", pexpect.TIMEOUT], timeout=120)
@@ -2659,6 +2654,10 @@ def main():
             lm.cleanup_ssh_xsdb_session(attach_xsdb_child, boardname)
         except Exception:
             pass
+
+    if pending_uart_com0_transcript:
+        _print_uart_com0_capture_deferred(uart_captured_lines, uart_capture_lock)
+        pending_uart_com0_transcript = False
 
     finish_systest_session(
         child,

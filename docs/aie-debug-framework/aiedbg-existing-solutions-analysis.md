@@ -120,7 +120,7 @@ Each section has:
 **AIEdbg differentiators (keep investing here)**
 
 - **Short, certifiable wire spec** (`binary_protocol.h` + [aiedbg-low-level-api.md](aiedbg-low-level-api.md)).  
-- **SSH + one-liner** friendliness for **humans and agents**.  
+- **Farm TCP proxy + `python3 -m aiedbg`** for laptops without L2 route; no per-command SSH for tile/reg/mem reads.  
 - **Tile coordinates** as first-class parameters — non-negotiable for AIE.
 
 **Gaps to close (roadmap, not regressions)**

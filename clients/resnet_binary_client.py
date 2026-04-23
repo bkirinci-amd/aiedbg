@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Standalone TCP probe for the baremetal debug server (:5555) — same protocol as ``aiedbg``.
 
-Purpose: Low-level read/write and quick checks (``--info``, ``--tile-list``) when you want a
+Purpose: Low-level read/write and quick checks (``--info``, ``--tile-list``, ``--scan-cores``) when you want a
 single script on ``~/`` after deploy. Used by ``aie_debug_attach.py`` for farm-side verification.
+Same protocol as ``python3 -m aiedbg`` — run **locally** whenever your machine has TCP to ``BOARD_IP:5555``
+(no SSH required per command). If you only have L3 from the farm, use one ``ssh -L`` tunnel or
+``aiedbg-tcp-proxy`` / ``python3 -m aiedbg.tcp_proxy`` when needed, then ``python3 -m aiedbg.discover`` (default **10.10.70.10:5555**, or **127.0.0.1** and your forward port after **``ssh -L``**) — see **README.md** *Local TCP / tiles*.
 
-Usage: Prefer ``python3 -m aiedbg`` for JSON/agent workflows. This client is ideal from the farm:
+Usage: Prefer ``python3 -m aiedbg`` for JSON/agent workflows. From the farm:
   ``ssh USER@FARM "python3 ~/resnet_binary_client.py BOARD_IP --info"``
   Writes need ``--confirm-write`` (can disturb a live graph).
 

@@ -320,8 +320,8 @@ def main() -> int:
         type=float,
         default=20.0,
         metavar="SEC",
-        help="With --boot-bin: if SEC > 0, UART capture on console 2 + wait SEC s after customer `con`, "
-        "then print UART; if SEC is 0, one SSH for customer XSDB only (default %(default)s).",
+        help="With --boot-bin: if SEC > 0, console-2 COM0 after customer `tar`/`rst`/`dow`/`con` + SEC s "
+        "after `con`, print when non-empty; SEC is 0 → one SSH for customer XSDB only (default %(default)s).",
     )
     p.add_argument(
         "--com0-user",

@@ -12,7 +12,7 @@ This document covers only **`aiedbg`** / **`python3 -m aiedbg`** (TCP **:5555** 
 
 - **`aiedbg-deploy`** — **`--board`** alone: **attach-only** (default debug ELF, idle APU from `targets`, **:5555** check). **`--boot-bin`** + **`--customer-elf`**: **reproduce** (BOOT + customer; no debug ELF in that run). **`--customer-only`**: [buildfromsrc.md](../../buildfromsrc.md#22-deploy-application-to-board). Farm host for SSH checks: **`cluster-ping`** from **`--board`**. Second-console XSDB (reproduce / customer-only): **`--com0-*`** or env overrides; if unset, console 2 host defaults from the same **`cluster-ping`** row (see [README.md](../../README.md#deploy-debugger-working-testkernel-example), [architecture.md](../../architecture.md)).
 
-`aiedbg --help` prints a one-line epilog pointing at those entry points and [README.md](../../README.md).
+`aiedbg --help` epilog points at [docs/examples/farm-proxy-setup.md](../examples/farm-proxy-setup.md) for farm TCP relay.
 
 ## Invocation
 
@@ -32,7 +32,14 @@ Help shows the program name **`aiedbg`**. After `pip install`, the **`aiedbg`** 
 
 **`-t` vs `--json`:** **`--target`** selects **where** to connect; **`--json`** selects **how** output is formatted. They are independent (you can use both).
 
-You must set **`--target`**, or environment **`AIEDBG_TARGET`**, or **`--host`** on the command (see below — placement differs by subcommand).
+Set **`--target`**, or **`AIEDBG_TARGET`**, or **`--host`** on the subcommand **unless** **`AIEDBG_PROXY_HOST`** (and usually **`AIEDBG_PROXY_PORT`**) is set — then the default endpoint is the **farm proxy** (see [farm-proxy-setup.md](../examples/farm-proxy-setup.md)). **`--host` wins** over proxy env (direct TCP to that host).
+
+## Farm proxy (laptop → farm → board :5555)
+
+1. On farm: `./proxy 15555 10.10.70.10 5555` from `proxy/proxy.c` (see [farm-proxy-setup.md](../examples/farm-proxy-setup.md)).  
+2. On laptop: `export AIEDBG_PROXY_HOST=<farm>` `export AIEDBG_PROXY_PORT=15555`  
+3. Run e.g. `python3 -m aiedbg --json tile list` (**no `--host`**).  
+4. To force the farm listener explicitly: `--host <farm> --port 15555`. **`--host 10.10.70.10`** connects straight to board L2 (no proxy).
 
 ## JSON on stdout
 
@@ -98,4 +105,4 @@ The following are **not** implemented as `aiedbg` subcommands here:
 
 ## Documentation
 
-Procedural: [README.md](../../README.md). Builds: [buildfromsrc.md](../../buildfromsrc.md). Opcode ↔ CLI table: [architecture.md](../../architecture.md). **AI agents:** [aiedbg/aiedbg_ai_agent.md](../../aiedbg/aiedbg_ai_agent.md) (package dir). Index: [README.md in this folder](README.md).
+Procedure: [PROCESS_CHANGES_AND_TESTING.md](../../PROCESS_CHANGES_AND_TESTING.md). Builds: [buildfromsrc.md](../../buildfromsrc.md). Opcode ↔ CLI: [architecture.md](../../architecture.md). Agents: [aiedbg/aiedbg_ai_agent.md](../../aiedbg/aiedbg_ai_agent.md). **Index:** [README.md in this folder](README.md).

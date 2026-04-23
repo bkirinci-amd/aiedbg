@@ -13,7 +13,8 @@ Farm XSDB / BOOT / ELF load is *not* here — use ``aiedbg-deploy`` (README.md):
 defaults from ``cluster-ping`` for ``--board`` (override with ``AIEDBG_COM0_HOST`` when console 2
 must differ).
 
-Spec: docs/aie-debug-framework/aiedbg-cli-spec.md
+Spec: docs/aie-debug-framework/aiedbg-cli-spec.md  
+Farm TCP proxy (no CLI subcommand): docs/examples/farm-proxy-setup.md
 """
 
 from __future__ import annotations
@@ -41,6 +42,7 @@ from aiedbg.core_status import (
     summarize_core_status,
 )
 from aiedbg.tile_map import enumerate_tiles
+from aiedbg._discovery import find_best_server
 
 _KIND_LABEL = {"shim": "Shim", "memtile": "MemTile", "aie": "AIE", "unknown": "Unknown"}
 
@@ -65,9 +67,26 @@ def _resolve_endpoint(args: argparse.Namespace) -> tuple[str, int]:
         return parse_baremetal_target(target.strip())
     if getattr(args, "host", None):
         return args.host, int(args.port)
-    raise ValueError(
-        "set --target baremetal://HOST[:PORT] or AIEDBG_TARGET, or pass --host HOST"
-    )
+
+    # Auto-discovery logic
+    if getattr(args, "auto_discover", False):
+        server = find_best_server()
+        if server:
+            host, port_str = server.split(':')
+            print(f"Auto-discovered server: {host}:{port_str}")
+            return host, int(port_str)
+        else:
+            raise ValueError("No debug servers found")
+
+    # Environment variables (simple proxy support)
+    if os.environ.get('AIEDBG_PROXY_HOST'):
+        host = os.environ.get('AIEDBG_PROXY_HOST')
+        port = int(os.environ.get('AIEDBG_PROXY_PORT', '15555'))
+        print(f"Using proxy: {host}:{port}")
+        return host, port
+
+    # Default behavior - try direct board
+    return '10.10.70.10', 5555
 
 
 def _cmd_tile_list(info: DeviceInfo, tiles: list[dict], *, as_json: bool) -> None:
@@ -130,10 +149,8 @@ def main() -> int:
     root = argparse.ArgumentParser(
         prog="aiedbg",
         description="TCP client for the baremetal AIE debug server (:5555): tile list, core scan, reg/mem.",
-        epilog="Farm XSDB: aiedbg-deploy --board … (attach; console-2 XSDB when host resolves) or "
-        "--boot-bin + --customer-elf (reproduce). customer-only: --customer-only (buildfromsrc.md §2). "
-        "Second-console: --com0-farm-host / AIEDBG_COM0_HOST / cluster-ping.",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="Farm TCP proxy: set AIEDBG_PROXY_HOST and AIEDBG_PROXY_PORT on your laptop after starting "
+        "a forwarder on the farm (see docs/examples/farm-proxy-setup.md).",
     )
     root.add_argument(
         "--json",
@@ -145,6 +162,11 @@ def main() -> int:
         "--target",
         default=None,
         help="baremetal://HOST[:PORT] (default port 5555)",
+    )
+    root.add_argument(
+        "--auto-discover",
+        action="store_true",
+        help="Automatically discover debug server",
     )
 
     sub = root.add_subparsers(dest="command", required=True)
