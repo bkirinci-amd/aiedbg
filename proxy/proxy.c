@@ -2,8 +2,12 @@
  * Simple TCP proxy - ResNet style
  * Usage: ./proxy <listen_port> <remote_host> <remote_port>
  * Example: ./proxy 15555 10.10.70.10 5555
+ *
+ * Each accepted client is handled in a dedicated pthread (no fork+threads in
+ * one child process — that pattern was prone to immediate RST on clients).
  */
 
+#define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,13 +18,12 @@
 #include <pthread.h>
 #include <errno.h>
 #include <signal.h>
-#include <sys/wait.h>
 
 struct relay_info {
     int client_fd;
     int remote_fd;
-    int* connection_closed;  // Shared flag to prevent double-close
-    pthread_mutex_t* close_mutex;  // Mutex to protect close operations
+    int* connection_closed;
+    pthread_mutex_t* close_mutex;
 };
 
 struct connection_context {
@@ -30,11 +33,11 @@ struct connection_context {
     pthread_mutex_t close_mutex;
 };
 
-// Signal handler for child processes to prevent zombies
-void sigchld_handler(int sig) {
-    (void)sig;  // Suppress unused parameter warning
-    while (waitpid(-1, NULL, WNOHANG) > 0);
-}
+struct worker_args {
+    int client_fd;
+    const char* remote_host;
+    int remote_port;
+};
 
 void* forward_data(void* arg) {
     struct relay_info* info = (struct relay_info*)arg;
@@ -42,13 +45,17 @@ void* forward_data(void* arg) {
     ssize_t bytes;
 
     while ((bytes = recv(info->client_fd, buffer, sizeof(buffer), 0)) > 0) {
-        if (send(info->remote_fd, buffer, bytes, 0) != bytes) {
+#ifdef MSG_NOSIGNAL
+        ssize_t sent = send(info->remote_fd, buffer, bytes, MSG_NOSIGNAL);
+#else
+        ssize_t sent = send(info->remote_fd, buffer, bytes, 0);
+#endif
+        if (sent != bytes) {
             perror("send failed");
             break;
         }
     }
 
-    // Use mutex to prevent race conditions in closing
     pthread_mutex_lock(info->close_mutex);
     if (!(*info->connection_closed)) {
         close(info->client_fd);
@@ -61,12 +68,11 @@ void* forward_data(void* arg) {
     return NULL;
 }
 
-void handle_connection(int client_fd, const char* remote_host, int remote_port) {
+static void handle_connection(int client_fd, const char* remote_host, int remote_port) {
     int remote_fd;
     struct sockaddr_in remote_addr;
     pthread_t thread1, thread2;
 
-    // Connect to remote server
     remote_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (remote_fd < 0) {
         perror("remote socket creation failed");
@@ -92,7 +98,6 @@ void handle_connection(int client_fd, const char* remote_host, int remote_port) 
         return;
     }
 
-    // Create connection context to share between threads
     struct connection_context* ctx = malloc(sizeof(struct connection_context));
     if (!ctx) {
         perror("malloc failed for connection context");
@@ -106,7 +111,6 @@ void handle_connection(int client_fd, const char* remote_host, int remote_port) 
     ctx->connection_closed = 0;
     pthread_mutex_init(&ctx->close_mutex, NULL);
 
-    // Create relay info for both directions with shared context
     struct relay_info* info1 = malloc(sizeof(struct relay_info));
     struct relay_info* info2 = malloc(sizeof(struct relay_info));
 
@@ -130,7 +134,6 @@ void handle_connection(int client_fd, const char* remote_host, int remote_port) 
     info2->connection_closed = &ctx->connection_closed;
     info2->close_mutex = &ctx->close_mutex;
 
-    // Start bidirectional forwarding
     if (pthread_create(&thread1, NULL, forward_data, info1) != 0 ||
         pthread_create(&thread2, NULL, forward_data, info2) != 0) {
         perror("pthread_create failed");
@@ -142,13 +145,18 @@ void handle_connection(int client_fd, const char* remote_host, int remote_port) 
         return;
     }
 
-    /* Must join before returning: the fork() child calls exit(0) right after
-     * handle_connection(). Detached threads would be killed immediately, RST
-     * the client, and never complete the relay. */
     pthread_join(thread1, NULL);
     pthread_join(thread2, NULL);
     pthread_mutex_destroy(&ctx->close_mutex);
     free(ctx);
+}
+
+static void* connection_worker(void* arg) {
+    struct worker_args* wa = (struct worker_args*)arg;
+    signal(SIGPIPE, SIG_IGN);
+    handle_connection(wa->client_fd, wa->remote_host, wa->remote_port);
+    free(wa);
+    return NULL;
 }
 
 int main(int argc, char* argv[]) {
@@ -158,32 +166,21 @@ int main(int argc, char* argv[]) {
         exit(1);
     }
 
+    signal(SIGPIPE, SIG_IGN);
+
     int listen_port = atoi(argv[1]);
     const char* remote_host = argv[2];
     int remote_port = atoi(argv[3]);
 
     int server_fd;
     struct sockaddr_in server_addr, client_addr;
-    socklen_t client_len = sizeof(client_addr);
 
-    // Set up signal handler for child processes to prevent zombies
-    struct sigaction sa;
-    sa.sa_handler = sigchld_handler;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_flags = SA_RESTART;
-    if (sigaction(SIGCHLD, &sa, NULL) == -1) {
-        perror("sigaction failed");
-        exit(1);
-    }
-
-    // Create listening socket
     server_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (server_fd < 0) {
         perror("socket creation failed");
         exit(1);
     }
 
-    // Set socket options
     int opt = 1;
     if (setsockopt(server_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt)) < 0) {
         perror("setsockopt failed");
@@ -191,7 +188,6 @@ int main(int argc, char* argv[]) {
         exit(1);
     }
 
-    // Bind to listening port
     memset(&server_addr, 0, sizeof(server_addr));
     server_addr.sin_family = AF_INET;
     server_addr.sin_addr.s_addr = INADDR_ANY;
@@ -203,17 +199,17 @@ int main(int argc, char* argv[]) {
         exit(1);
     }
 
-    // Listen for connections
-    if (listen(server_fd, 5) < 0) {
+    if (listen(server_fd, 16) < 0) {
         perror("listen failed");
         close(server_fd);
         exit(1);
     }
 
     printf("Simple proxy listening on port %d -> %s:%d\n", listen_port, remote_host, remote_port);
+    fflush(stdout);
 
-    // Accept connections
     while (1) {
+        socklen_t client_len = sizeof(client_addr);
         int client_fd = accept(server_fd, (struct sockaddr*)&client_addr, &client_len);
         if (client_fd < 0) {
             perror("accept failed");
@@ -222,21 +218,26 @@ int main(int argc, char* argv[]) {
 
         printf("New connection from %s:%d\n",
                inet_ntoa(client_addr.sin_addr), ntohs(client_addr.sin_port));
+        fflush(stdout);
 
-        // Handle connection in separate process
-        pid_t child_pid = fork();
-        if (child_pid == 0) {
-            // Child process
-            close(server_fd);
-            handle_connection(client_fd, remote_host, remote_port);
-            exit(0);
-        } else if (child_pid > 0) {
-            // Parent process
+        struct worker_args* wa = malloc(sizeof(struct worker_args));
+        if (!wa) {
+            perror("malloc worker_args");
             close(client_fd);
-        } else {
-            perror("fork failed");
-            close(client_fd);
+            continue;
         }
+        wa->client_fd = client_fd;
+        wa->remote_host = remote_host;
+        wa->remote_port = remote_port;
+
+        pthread_t worker;
+        if (pthread_create(&worker, NULL, connection_worker, wa) != 0) {
+            perror("pthread_create worker");
+            free(wa);
+            close(client_fd);
+            continue;
+        }
+        pthread_detach(worker);
     }
 
     close(server_fd);

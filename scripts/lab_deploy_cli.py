@@ -191,6 +191,9 @@ def run_deploy(args: argparse.Namespace) -> int:
             cmd.extend(["--uart-farm-host", uh])
         if args.boot_bin is not None:
             cmd.extend(["--com0-seconds", str(float(getattr(args, "com0_seconds", 20.0)))])
+            cmd.extend(
+                ["--com0-idle-seconds", str(float(getattr(args, "com0_idle_seconds", 0.0)))]
+            )
         cu = (getattr(args, "com0_user", None) or "").strip()
         if cu:
             cmd.extend(["--com0-user", cu])

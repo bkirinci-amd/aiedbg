@@ -49,6 +49,7 @@ def _run_customer_lab(
     com0_farm_host: str | None = None,
     uart_farm_host: str | None = None,
     com0_seconds: float = 20.0,
+    com0_idle_seconds: float = 0.0,
     com0_user: str | None = None,
     com0_live: bool = False,
 ) -> int:
@@ -76,6 +77,8 @@ def _run_customer_lab(
             str(customer_elf.expanduser().resolve()),
             "--com0-seconds",
             str(com0_seconds),
+            "--com0-idle-seconds",
+            str(com0_idle_seconds),
         ]
         if com0_farm_host:
             argv.extend(["--com0-farm-host", com0_farm_host.strip()])
@@ -175,8 +178,15 @@ def main() -> int:
         default=20.0,
         metavar="SEC",
         help="With a console-3 host: if SEC > 0, console-2 COM0 reads UART after customer `tar`/`rst`/`dow`/`con` "
-        "plus up to SEC seconds after `con` (early end on silence), print when non-empty; SEC is 0 → one SSH for "
-        "customer XSDB only (default 20).",
+        "plus after `con` until UART idle for ``--com0-idle-seconds`` or SEC capture window (``--com0-idle-seconds 0`` "
+        "= full SEC window with background reader only); SEC is 0 → one SSH for customer XSDB only (default 20).",
+    )
+    p.add_argument(
+        "--com0-idle-seconds",
+        type=float,
+        default=0.0,
+        metavar="SEC",
+        help="After `con`, end COM0 capture when no bytes for SEC (0 = full ``--com0-seconds`` window). Default %(default)s.",
     )
     p.add_argument(
         "--com0-user",
@@ -209,6 +219,7 @@ def main() -> int:
             com0_farm_host=args.com0_farm_host,
             uart_farm_host=args.uart_farm_host,
             com0_seconds=args.com0_seconds,
+            com0_idle_seconds=getattr(args, "com0_idle_seconds", 0.0),
             com0_user=args.com0_user,
             com0_live=args.com0_live,
         )
@@ -242,6 +253,7 @@ def main() -> int:
         com0_farm_host=args.com0_farm_host,
         uart_farm_host=args.uart_farm_host,
         com0_seconds=args.com0_seconds,
+        com0_idle_seconds=getattr(args, "com0_idle_seconds", 0.0),
         com0_user=args.com0_user,
         com0_live=args.com0_live,
         keep_alive=bool(getattr(args, "keep_alive", False)),

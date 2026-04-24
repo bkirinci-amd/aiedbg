@@ -429,7 +429,7 @@ def _print_uart_com0_capture_deferred(
         lines_copy = list(uart_lines)
     blob = "\n".join(lines_copy)
     print(
-        "\n[COM0] console 2 — PS UART (`tar`…`con` slurps + `--com0-seconds` after `con`)",
+        "\n[COM0] console 2 — PS UART (during customer load; after `con`: idle `--com0-idle-seconds` or cap `--com0-seconds`)",
         flush=True,
     )
     print("---", flush=True)
@@ -440,7 +440,8 @@ def _print_uart_com0_capture_deferred(
         sys.stdout.flush()
     else:
         print(
-            "(no bytes captured — try longer `--com0-seconds`, confirm `connect com0`, app prints to PS UART.)",
+            "(no bytes on COM0 — often normal: customer ELF may not print to PS UART; deploy can still succeed. "
+            "Try longer `--com0-seconds`, UART prints in the app, `--com0-live` for console-3 XSDB, or `--com0-seconds 0` to skip.)",
             flush=True,
         )
     print("---", flush=True)
@@ -1574,9 +1575,19 @@ Examples:
         type=float,
         default=20.0,
         metavar='SEC',
-        help='With --boot-bin and a console-3 host: if SEC > 0, open dedicated console-2 COM0, read UART '
-             'after customer `tar`/`rst`/`dow`/`con` plus SEC seconds after `con`, print under console 3 '
-             'when non-empty; if SEC is 0, one SSH session for customer XSDB only. Default %(default)s.',
+        help='With --boot-bin and a console-3 host: if SEC > 0, open dedicated console-2 COM0; a background '
+             'reader drains UART during customer load and after `con` until idle `--com0-idle-seconds` or SEC '
+             'capture window (whichever first; `--com0-idle-seconds 0` = full SEC wall-clock window, reader only). '
+             'If SEC is 0, one SSH for customer XSDB only. Default %(default)s.',
+    )
+    deploy_group.add_argument(
+        '--com0-idle-seconds',
+        type=float,
+        default=0.0,
+        metavar='SEC',
+        help='After `con`, end COM0 capture when no UART bytes for SEC (0 = use full `--com0-seconds` window only; '
+             'recommended — boot text often starts after a multi-second gap). '
+             'Set >0 to stop once UART is idle that long. Default %(default)s.',
     )
     deploy_group.add_argument(
         '--com0-user',
@@ -2260,7 +2271,7 @@ def main():
                     flush=True,
                 )
                 uart_pexpect_child = lab_mod.spawn_ssh_systest_uart_only(
-                    boardname, uart_host, com0_ssh_user
+                    boardname, uart_host, com0_ssh_user, defer_com0_connect=True
                 )
                 if uart_pexpect_child is None:
                     print(
@@ -2286,6 +2297,7 @@ def main():
                 with uart_capture_lock:
                     uart_captured_lines.clear()
                 uart_reader_stop = threading.Event()
+                uart_activity_ts: list[float] = [time.monotonic()]
                 uart_reader_thread = threading.Thread(
                     target=lab_mod.uart_reader_loop,
                     args=(
@@ -2293,11 +2305,16 @@ def main():
                         uart_captured_lines,
                         uart_capture_lock,
                         uart_reader_stop,
+                        uart_activity_ts,
                     ),
                     daemon=True,
                     name="aiedbg-uart-com0",
                 )
                 uart_reader_thread.start()
+                uart_bp = rf"\[{re.escape(boardname)}\]\s*Systest[#>]"
+                lab_mod._enter_com0_only(
+                    uart_pexpect_child, uart_bp, "2", uart_reader_running=True
+                )
                 ok_c2, err_c2 = lab_mod.run_second_console_customer_xsdb(
                     second_xsdb_child,
                     ct,
@@ -2326,10 +2343,21 @@ def main():
                     print(f"[ERROR] {err_c2}", flush=True)
                     cleanup_systest_session(child, board_prompt)
                     sys.exit(1)
-                time.sleep(com0_capture_seconds)
+                com0_idle = float(getattr(args, "com0_idle_seconds", 0.0) or 0.0)
+                with uart_capture_lock:
+                    uart_activity_ts[0] = time.monotonic()
+                if com0_idle > 0:
+                    lab_mod.wait_com0_post_con_drain(
+                        activity_ts=uart_activity_ts,
+                        lock=uart_capture_lock,
+                        max_wall_seconds=com0_capture_seconds,
+                        idle_quiet_seconds=com0_idle,
+                    )
+                else:
+                    lab_mod.wait_com0_wall_capture_window(com0_capture_seconds)
                 uart_reader_stop.set()
                 try:
-                    uart_reader_thread.join(timeout=min(30.0, com0_capture_seconds + 8.0))
+                    uart_reader_thread.join(timeout=max(45.0, float(com0_capture_seconds) + 15.0))
                 except Exception:
                     pass
                 uart_reader_thread = None
