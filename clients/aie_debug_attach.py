@@ -1939,8 +1939,6 @@ def main():
         "on",
     )
 
-    # Initialize target IDs that will be auto-detected
-    customer_target_id = None  # Cortex-A72 #0 for customer ELF
 
     if boot_bin_path:
         print("[Step 1] Connecting to systest...")
@@ -2095,30 +2093,8 @@ def main():
         child.expect(r'xsdb%', timeout=30)
         _append_xsdb_buf(xsdb_buf, "xsdb% conn", child, skip_if_empty=True)
 
-        # Auto-detect PSM target for BOOT.BIN (equivalent of tar 11)
-        psm_target_id = None
-        try:
-            child.sendline("targets")
-            child.expect(r'xsdb%', timeout=30)
-            initial_targets_output = child.before or ''
-
-            # Find PSM target for BOOT.BIN
-            for line in initial_targets_output.split('\n'):
-                if 'PSM' in line and 'MicroBlaze PSM' in line:
-                    # Extract target ID from line like "    11* PSM"
-                    match = re.match(r'^\s*(\d+)', line.strip())
-                    if match:
-                        psm_target_id = int(match.group(1))
-                        print(f"[Auto-detect] PSM target for BOOT.BIN found at target ID {psm_target_id}")
-                        break
-
-            if not psm_target_id:
-                psm_target_id = int(os.environ.get("AIEDBG_XSDB_PROGRAM_TAR", "11") or 11)
-                print(f"[WARN] PSM target not found, using environment default {psm_target_id}")
-
-        except Exception as e:
-            psm_target_id = int(os.environ.get("AIEDBG_XSDB_PROGRAM_TAR", "11") or 11)
-            print(f"[WARN] PSM target detection failed ({e}), using environment default {psm_target_id}")
+        # Use PSM target for BOOT.BIN (tar 11)
+        psm_target_id = int(os.environ.get("AIEDBG_XSDB_PROGRAM_TAR", "11") or 11)
 
         child.sendline(f"tar {psm_target_id}")
         child.expect(r'xsdb%', timeout=30)
@@ -2136,25 +2112,8 @@ def main():
         _append_xsdb_buf(xsdb_buf, "xsdb% device program …", child, skip_if_empty=True)
         time.sleep(3)
 
-        # Auto-detect customer target AFTER device program when cores are accessible
-        if customer_elf_path:
-            try:
-                child.sendline("targets")
-                child.expect(r'xsdb%', timeout=30)
-                targets_output = child.before or ''
-                targets_data = parse_targets_output(targets_output)
-
-                if 0 in targets_data:
-                    customer_target_id = targets_data[0]['target_id']
-                    print(f"[Auto-detect] Cortex-A72 #0 found at target ID {customer_target_id}")
-
-                else:
-                    print("[WARN] Cortex-A72 #0 not found in targets output, using environment default")
-            except Exception as e:
-                print(f"[WARN] Customer target auto-detection failed ({e}), using environment default")
-
-        # Set customer target variable after auto-detection
-        ct = customer_target_id if customer_target_id is not None else int(os.environ.get("AIEDBG_XSDB_CUSTOMER_TAR", "6") or 6)
+        # Use customer target (tar 6)
+        ct = int(os.environ.get("AIEDBG_XSDB_CUSTOMER_TAR", "6") or 6)
 
         second_host, farm_for_console2 = resolve_console2_farm_host(args, boardname)
         if (
@@ -2334,8 +2293,8 @@ def main():
                     "loading customer on console 1 instead.",
                     flush=True,
                 )
-            # Use auto-detected target ID, fallback to environment default
-            target_id = customer_target_id if customer_target_id is not None else ct
+            # Use customer target
+            target_id = ct
             print(f"[Step 2b] Loading customer app on A72 #0 (tar {target_id}) on console 1...")
             child.sendline(f"tar {target_id}")
             child.expect(r'xsdb%', timeout=30)
