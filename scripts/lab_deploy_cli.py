@@ -212,7 +212,7 @@ def run_deploy(args: argparse.Namespace) -> int:
             process = subprocess.Popen(cmd, cwd=str(repo))
             print(f"[lab_deploy_cli] Deployment started with PID {process.pid}")
             print("[lab_deploy_cli] Board will remain powered even if you interrupt this script.")
-            print("[lab_deploy_cli] To stop board later, use: pkill -f 'deploy_customer_lab' && systest <board> (then 'power 0')")
+            print("[lab_deploy_cli] To release board later, use: systest -k <jobid> (see 'systest -h' for options)")
 
             # Wait for process but handle interruption gracefully
             try:

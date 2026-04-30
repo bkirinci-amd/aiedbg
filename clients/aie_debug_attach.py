@@ -30,7 +30,6 @@ import argparse
 import shutil
 import importlib.util
 import threading
-import queue
 import socket
 
 try:
@@ -39,15 +38,6 @@ except ImportError:
     print("Error: pexpect not found. Install with: pip install pexpect")
     sys.exit(1)
 
-# Import our enhanced modules
-from pathlib import Path
-_REPO_ROOT = Path(__file__).resolve().parents[1]
-if str(_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT))
-
-from aiedbg.console_logger import ConsoleLogger
-from aiedbg.com0_reader import COM0Reader
-from aiedbg.xsdb_session import XSDBSession
 
 SYSTEST_BIN = "/proj/systest/bin/systest"
 SYSTEST_TIMEOUT = int(os.environ.get("SYSTEST_TIMEOUT", "180"))
@@ -56,26 +46,6 @@ DEFAULT_BOARD_IP = "10.10.70.10"
 DEFAULT_PORT = 5555
 # Default A72 for debug-server dow: #1 (dual-apu ELF; customer stays on #0).
 DEFAULT_APU_CORE = 1
-
-
-class EnhancedAttachSession:
-    """Enhanced version of attach session with minimal console logging"""
-
-    def __init__(self, output_stream=None):
-        self.logger = ConsoleLogger(output_stream)
-        self.com0_reader = None
-        self.xsdb_session = XSDBSession(self.logger)
-
-    def log_console_switch(self, console_name):
-        self.logger.switch_console(console_name)
-
-    def log_command(self, command):
-        self.logger.log_output(command)
-
-    def detect_customer_tar(self, targets_output):
-        """Detect customer tar and log the result"""
-        tar_id = self.xsdb_session.detect_customer_tar(targets_output)
-        return tar_id
 
 
 class TargetParseError(Exception):
@@ -92,6 +62,7 @@ class TargetNotFoundError(TargetParseError):
         super().__init__(message, targets_text)
         self.core_number = core_number
         self.available_cores = available_cores or []
+
 
 def parse_targets_output(targets_text):
     """
@@ -132,60 +103,11 @@ def parse_targets_output(targets_text):
 
     return cores
 
-def find_a72_core_target(targets_text, core_number):
-    """
-    Parse XSDB targets output to find Cortex-A72 core target ID
-
-    Args:
-        targets_text: Raw XSDB targets command output
-        core_number: Core number (0 or 1)
-
-    Returns:
-        int: XSDB target ID for the specified core
-
-    Raises:
-        TargetNotFoundError: If core not found in targets
-        TargetParseError: If input is malformed
-    """
-    cores = parse_targets_output(targets_text)
-    available_cores = list(cores.keys())
-
-    if core_number not in cores:
-        raise TargetNotFoundError(core_number, available_cores, targets_text)
-
-    return cores[core_number]['target_id']
 
 
 class PrerequisiteError(Exception):
     """Raised when deployment prerequisites not met"""
     pass
-
-def validate_deployment_prerequisites(targets_text):
-    """
-    Validate prerequisites for dual-APU deployment
-
-    Relaxed policy: at least one app running + A72 cores exist
-
-    Returns:
-        tuple: (core0_target_id, core1_target_id)
-    """
-    # Check for any running application (APU/RPU)
-    running_found = False
-    for line in targets_text.split('\n'):
-        if 'Running' in line:
-            running_found = True
-            break
-
-    if not running_found:
-        raise PrerequisiteError("No running application found - board may not be booted")
-
-    # Find both A72 cores
-    try:
-        core0_target = find_a72_core_target(targets_text, 0)
-        core1_target = find_a72_core_target(targets_text, 1)
-        return core0_target, core1_target
-    except TargetNotFoundError as e:
-        raise PrerequisiteError(f"Required A72 cores not available: {e}")
 
 
 def _a72_state_is_busy_for_debug(state: str) -> bool:
@@ -213,7 +135,7 @@ def _pick_idle_a72_for_debug_server(cores: dict) -> tuple[int, int] | None:
     if not idle:
         return None
     idle.sort(key=lambda t: _a72_idle_choice_sort_key(t[0]))
-    cn, tid, _st = idle[0]
+    cn, tid, _ = idle[0]
     return cn, tid
 
 
@@ -459,7 +381,7 @@ def _print_uart_com0_capture_deferred(
         lines_copy = list(uart_lines)
     blob = "\n".join(lines_copy)
     print(
-        "\n[COM0] console 2 — PS UART",
+        "\n[COM0] console 2 — PS UART (during customer load; after `con`: idle `--com0-idle-seconds` or cap `--com0-seconds`)",
         flush=True,
     )
     print("---", flush=True)
@@ -1096,58 +1018,6 @@ def parse_targets_file(targets_file):
     return cores
 
 
-def select_apu_tar(apu_cores, mode, explicit_tar=None):
-    """Choose which APU core to target, matching board_test_template.py logic.
-
-    Modes:
-      primary  — first Running APU, else first APU in list
-      free     — first APU not in Running/No Power state (prefer higher core #)
-      explicit — use explicit_tar directly (must be a valid APU tar id)
-    """
-    if not apu_cores:
-        return None
-
-    mode = (mode or "primary").lower()
-
-    if mode == "explicit":
-        if explicit_tar is None:
-            print("  [ERROR] --apu-mode explicit requires --apu-tar N.")
-            return None
-        ids = {c['id'] for c in apu_cores}
-        if explicit_tar not in ids:
-            print(f"  [ERROR] --apu-tar {explicit_tar} not in APU targets {sorted(ids)}.")
-            return None
-        return explicit_tar
-
-    if mode == "free":
-        busy = {"Running", "No Power"}
-        candidates = [c for c in apu_cores if c['state'] not in busy]
-        if not candidates:
-            print("  [WARN] APU_DEPLOY_MODE=free: all APU cores are Running or No Power.")
-            for c in apu_cores:
-                print(f"    tar {c['id']}: {c['label']}")
-            print("  No idle core available for debug server.")
-            return None
-        candidates.sort(
-            key=lambda c: (
-                c['core_index'] is not None,
-                c['core_index'] if c['core_index'] is not None else -1
-            ),
-            reverse=True,
-        )
-        chosen = candidates[0]
-        print(f"  [APU free] Selected tar {chosen['id']} ({chosen['label']}) — not Running.")
-        return chosen['id']
-
-    # primary: first Running, else first listed
-    running = [c for c in apu_cores if c['state'] == 'Running']
-    if running:
-        c = running[0]
-        print(f"  [APU primary] Selected tar {c['id']} ({c['label']}) — Running.")
-        return c['id']
-    c = apu_cores[0]
-    print(f"  [APU primary] No Running APU; using first listed tar {c['id']}.")
-    return c['id']
 
 
 def print_board_status(cores):
@@ -1269,25 +1139,35 @@ def finish_systest_session(
     if child is None or not child.isalive():
         return
     if keep_alive:
-        print(
-            "\n[Keep-alive] Board deployment complete! Debug server running on port 5555."
-            "\nIMPORTANT: Board will stay powered - session remains active indefinitely."
-            "\nTo keep board running: Leave systest sessions open (do NOT close them)"
-            "\nTo manually power off board later: Use separate systest session with 'power 0'"
-            "\n[Press Ctrl+C when you're completely done to release the board]\n",
-            flush=True,
-        )
+        if farm_ssh_primary:
+            print(
+                "\n[Keep-alive] Board deployment complete! Debug server running on port 5555."
+                "\nIMPORTANT: Board will stay powered - systest session remains active indefinitely."
+                "\nTo keep board running: Leave this terminal open (do NOT close it)"
+                "\nTo manually power off board later: Use separate systest session with 'power 0'"
+                "\n[Press Ctrl+C when you're completely done to release the board]\n",
+                flush=True,
+            )
+        else:
+            print(
+                "\n[Keep-alive] Board deployment complete! Debug server available."
+                "\nIMPORTANT: Board will stay powered - systest session remains active indefinitely."
+                "\nTo keep board running: Leave this terminal open (do NOT close it)"
+                "\nTo manually power off board later: Use separate systest session with 'power 0'"
+                "\n[Press Ctrl+C when you're completely done to release the board]\n",
+                flush=True,
+            )
 
         # Keep the session alive indefinitely - do NOT exit automatically
         try:
             print("[Keep-alive] Session active - board will remain powered...")
             while True:
-                time.sleep(60)  # Sleep in 1-minute intervals
+                time.sleep(60)  # Sleep in 1-minute intervals, keep session alive
                 print(".", end="", flush=True)  # Show activity every minute
         except (KeyboardInterrupt, EOFError):
-            print("\n[Keep-alive] Session interrupted by user.")
-            print("IMPORTANT: Board will remain powered - no automatic power-off.")
-            print("Board is still running. Use manual 'power 0' command when ready.")
+            print("\n[Keep-alive] Session interrupted by user. Exiting gracefully...")
+            print("WARNING: Board may power off when systest session ends.")
+            pass
     if farm_ssh_primary and boardname and repo_root:
         try:
             lm = _load_deploy_customer_lab_mod(repo_root)
@@ -1323,35 +1203,16 @@ def probe_debug_server(farm_host, username, board_ip, port=DEFAULT_PORT):
         return False, str(e)
 
 
-def probe_with_retries(farm_host, username, board_ip, max_attempts=6):
-    """Probe the debug server with exponential backoff."""
-    detail = "No attempts made"
-    for attempt in range(max_attempts):
-        ok, detail = probe_debug_server(farm_host, username, board_ip)
-        if ok:
-            return True, detail
-        wait = 5 * (attempt + 1)
-        print(f"  Attempt {attempt + 1}/{max_attempts}: not ready. Waiting {wait}s...")
-        time.sleep(wait)
-    return False, detail
 
 
 def print_success(ssh_target, board_ip, detail):
+    _ = ssh_target, board_ip  # Parameters required for interface but not used
     """Print probe result; ends at Debug channel ready (no follow-on command hints)."""
     print(f"  [PASS] {detail}")
     print(f"\n{'=' * 60}")
     print("Debug channel ready.")
     print(f"{'=' * 60}")
 
-
-def print_failure(ssh_target, board_ip, detail):
-    """Print failure info with troubleshooting steps."""
-    print(f"  [FAIL] Debug server not responding.")
-    print(f"  Last probe: {detail}")
-    print(f"\n  Troubleshooting:")
-    print(f"  1. Serial console: ssh {ssh_target} then systest-client, connect com0")
-    print(f"  2. Ping: ssh {ssh_target} 'ping -c 3 {board_ip}'")
-    print(f"  3. Re-run attach with --elf …/resnet_debug_server.elf (board must be booted first)")
 
 
 # ── Console Monitoring ──────────────────────────────────────────────
@@ -1409,6 +1270,7 @@ class ConsoleMonitor:
         return self.debug_server_ready and self.aie_debug_ready
 
 def start_console_monitor(timeout=60, verbose=True):
+    _ = timeout  # Parameter for future use, not currently implemented
     """
     Start console monitoring via systest-client
 
@@ -2077,8 +1939,12 @@ def main():
         "on",
     )
 
+    # Initialize target IDs that will be auto-detected
+    customer_target_id = None  # Cortex-A72 #0 for customer ELF
+
     if boot_bin_path:
         print("[Step 1] Connecting to systest...")
+
         child = pexpect.spawn(f"{SYSTEST_BIN} {boardname}",
                               encoding='utf-8', timeout=SYSTEST_TIMEOUT)
         child.logfile_read = sys.stdout
@@ -2098,7 +1964,8 @@ def main():
             sys.exit(1)
 
         if idx == 0:
-            pass  # ready
+            # Board prompt ready, proceeding with power cycle and xsdb
+            pass
         else:
             print(
                 "\n[ERROR] systest exited before the board prompt — farm initialization failed on the server.",
@@ -2145,7 +2012,7 @@ def main():
                     pass
                 sys.exit(1)
         else:
-            host_c2, _fc_early = resolve_console2_farm_host(args, boardname)
+            host_c2, _ = resolve_console2_farm_host(args, boardname)
             if not host_c2:
                 print(
                     "\n[ERROR] Attach-only requires the manual lab path first — exactly:\n"
@@ -2218,28 +2085,76 @@ def main():
         _append_xsdb_buf(xsdb_buf, "xsdb (initial shell)", child, skip_if_empty=True)
         time.sleep(1)
 
-        pt = int(os.environ.get("AIEDBG_XSDB_PROGRAM_TAR", "11") or 11)
-        ct = int(os.environ.get("AIEDBG_XSDB_CUSTOMER_TAR", "6") or 6)
+        # Will be set after target auto-detection
 
         child.logfile_read = None
+
         print("[Step 2b] Console 1: conn + device program (BOOT)...", flush=True)
+
         child.sendline("conn")
         child.expect(r'xsdb%', timeout=30)
         _append_xsdb_buf(xsdb_buf, "xsdb% conn", child, skip_if_empty=True)
 
-        child.sendline(f"tar {pt}")
+        # Auto-detect PSM target for BOOT.BIN (equivalent of tar 11)
+        psm_target_id = None
+        try:
+            child.sendline("targets")
+            child.expect(r'xsdb%', timeout=30)
+            initial_targets_output = child.before or ''
+
+            # Find PSM target for BOOT.BIN
+            for line in initial_targets_output.split('\n'):
+                if 'PSM' in line and 'MicroBlaze PSM' in line:
+                    # Extract target ID from line like "    11* PSM"
+                    match = re.match(r'^\s*(\d+)', line.strip())
+                    if match:
+                        psm_target_id = int(match.group(1))
+                        print(f"[Auto-detect] PSM target for BOOT.BIN found at target ID {psm_target_id}")
+                        break
+
+            if not psm_target_id:
+                psm_target_id = int(os.environ.get("AIEDBG_XSDB_PROGRAM_TAR", "11") or 11)
+                print(f"[WARN] PSM target not found, using environment default {psm_target_id}")
+
+        except Exception as e:
+            psm_target_id = int(os.environ.get("AIEDBG_XSDB_PROGRAM_TAR", "11") or 11)
+            print(f"[WARN] PSM target detection failed ({e}), using environment default {psm_target_id}")
+
+        child.sendline(f"tar {psm_target_id}")
         child.expect(r'xsdb%', timeout=30)
-        _append_xsdb_buf(xsdb_buf, f"xsdb% tar {pt}", child, skip_if_empty=True)
+        _append_xsdb_buf(xsdb_buf, f"xsdb% tar {psm_target_id}", child, skip_if_empty=True)
 
         print(f"[Step 2b] device program {boot_bin_path}")
+
         child.sendline(f"device program {boot_bin_path}")
         idx = child.expect([r'xsdb%', pexpect.TIMEOUT], timeout=120)
         if idx == 1:
             print("[ERROR] device program timed out after 120s.")
             cleanup_systest_session(child, board_prompt)
             sys.exit(1)
+
         _append_xsdb_buf(xsdb_buf, "xsdb% device program …", child, skip_if_empty=True)
         time.sleep(3)
+
+        # Auto-detect customer target AFTER device program when cores are accessible
+        if customer_elf_path:
+            try:
+                child.sendline("targets")
+                child.expect(r'xsdb%', timeout=30)
+                targets_output = child.before or ''
+                targets_data = parse_targets_output(targets_output)
+
+                if 0 in targets_data:
+                    customer_target_id = targets_data[0]['target_id']
+                    print(f"[Auto-detect] Cortex-A72 #0 found at target ID {customer_target_id}")
+
+                else:
+                    print("[WARN] Cortex-A72 #0 not found in targets output, using environment default")
+            except Exception as e:
+                print(f"[WARN] Customer target auto-detection failed ({e}), using environment default")
+
+        # Set customer target variable after auto-detection
+        ct = customer_target_id if customer_target_id is not None else int(os.environ.get("AIEDBG_XSDB_CUSTOMER_TAR", "6") or 6)
 
         second_host, farm_for_console2 = resolve_console2_farm_host(args, boardname)
         if (
@@ -2419,10 +2334,12 @@ def main():
                     "loading customer on console 1 instead.",
                     flush=True,
                 )
-            print(f"[Step 2b] Loading customer app on A72 #0 (tar {ct}) on console 1...")
-            child.sendline(f"tar {ct}")
+            # Use auto-detected target ID, fallback to environment default
+            target_id = customer_target_id if customer_target_id is not None else ct
+            print(f"[Step 2b] Loading customer app on A72 #0 (tar {target_id}) on console 1...")
+            child.sendline(f"tar {target_id}")
             child.expect(r'xsdb%', timeout=30)
-            _append_xsdb_buf(xsdb_buf, f"xsdb% tar {ct}", child, skip_if_empty=True)
+            _append_xsdb_buf(xsdb_buf, f"xsdb% tar {target_id}", child, skip_if_empty=True)
             child.sendline("rst -proc")
             child.expect(r'xsdb%', timeout=30)
             _append_xsdb_buf(xsdb_buf, "xsdb% rst -proc", child, skip_if_empty=True)
@@ -2614,7 +2531,7 @@ def main():
             print("\n[Step 5] Debug-server load on same XSDB session as Step 3.", flush=True)
             attach_xsdb_child = None
         else:
-            host_c2, _fc2 = resolve_console2_farm_host(args, boardname)
+            host_c2, _ = resolve_console2_farm_host(args, boardname)
             if host_c2:
                 lab_attach = None
                 try:

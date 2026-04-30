@@ -62,7 +62,6 @@ exclude = [
 # C/Python TCP forwarders (farm proxy); not under ``aiedbg/`` package dir — ship explicitly.
 "proxy/__init__.py" = "proxy/__init__.py"
 "proxy/proxy.c" = "proxy/proxy.c"
-"proxy/simple_proxy.py" = "proxy/simple_proxy.py"
 
 [tool.hatch.build.targets.sdist]
 include = [

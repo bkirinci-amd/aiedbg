@@ -5,7 +5,7 @@ Purpose: Low-level read/write and quick checks (``--info``, ``--tile-list``, ``-
 single script on ``~/`` after deploy. Used by ``aie_debug_attach.py`` for farm-side verification.
 Same protocol as ``python3 -m aiedbg`` — run **locally** whenever your machine has TCP to ``BOARD_IP:5555``
 (no SSH required per command). If you only have L3 from the farm, use one ``ssh -L`` tunnel or
-``aiedbg-tcp-proxy`` / ``python3 -m aiedbg.tcp_proxy`` when needed, then ``python3 -m aiedbg.discover`` (default **10.10.70.10:5555**, or **127.0.0.1** and your forward port after **``ssh -L``**) — see **README.md** *Local TCP / tiles*.
+farm TCP proxy when needed (see farm-proxy-setup.md) (default **10.10.70.10:5555**, or **127.0.0.1** and your forward port after **``ssh -L``**) — see **README.md** *Local TCP / tiles*.
 
 Usage: Prefer ``python3 -m aiedbg`` for JSON/agent workflows. From the farm:
   ``ssh USER@FARM "python3 ~/resnet_binary_client.py BOARD_IP --info"``

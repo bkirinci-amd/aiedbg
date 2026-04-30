@@ -45,61 +45,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from aiedbg.console_logger import ConsoleLogger
-from aiedbg.com0_reader import COM0Reader
-from aiedbg.xsdb_session import XSDBSession
 
-class EnhancedCustomerDeploy:
-    """Enhanced customer deployment with natural console logging"""
-
-    def __init__(self, board, boot_bin, customer_elf, output_stream=None, **kwargs):
-        self.board = board
-        self.boot_bin = boot_bin
-        self.customer_elf = customer_elf
-        self.logger = ConsoleLogger(output_stream)
-        self.com0_reader = None
-        self.xsdb_session = XSDBSession(self.logger)
-
-        # Store other options
-        for key, value in kwargs.items():
-            setattr(self, key, value)
-
-    def log_console_switch(self, console_name):
-        self.logger.switch_console(console_name)
-
-    def log_command(self, command):
-        self.logger.log_output(command)
-
-    def simulate_console_workflow(self):
-        """Simulate the 3-console workflow with natural output"""
-        # Console 1 - BOOT
-        self.log_console_switch("Console 1 — BOOT / ELF (reproduce)")
-        self.log_command(f"/proj/systest/bin/systest {self.board}")
-        self.log_command(f"[{self.board}] Systest# power 0")
-        self.log_command(f"[{self.board}] Systest# power 1")
-        self.log_command(f"[{self.board}] Systest# xsdb")
-        self.log_command("xsdb% conn")
-        self.log_command("xsdb% tar 11")
-        self.log_command(f"xsdb% device program {self.boot_bin}")
-
-        # Console 2 - COM0
-        if hasattr(self, 'com0_farm_host') and self.com0_farm_host:
-            self.log_console_switch("Console 2 — Customer ELF Connect Com0")
-            self.log_command(f"ssh {self.com0_farm_host}")
-            self.log_command("/opt/systest/common/bin/systest-client")
-            self.log_command("connectcom0")
-
-        # Console 3 - Customer ELF
-        self.log_console_switch("Console 3 — Customer ELF (first APU)")
-        self.log_command(f"ssh {getattr(self, 'com0_farm_host', 'muscaria17')}")
-        self.log_command("/opt/systest/common/bin/systest-client")
-        self.log_command(f"[{self.board}] Systest# xsdb")
-        self.log_command("xsdb% conn")
-        self.log_command("xsdb% targets")
-        self.log_command("xsdb% tar 6")
-        self.log_command("xsdb% rst -proc")
-        self.log_command(f"xsdb% dow -force {self.customer_elf}")
-        self.log_command("xsdb% con")
 
 def lookup_farm_host_for_board(board_type: str, boardname: str) -> str:
     """Return the farm hostname for ``boardname`` from ``cluster-ping BOARDTYPE`` (column 2), or ""."""
@@ -1359,8 +1305,8 @@ def main() -> int:
                 "\n[Keep-alive] Board deployment complete! Debug server running on port 5555."
                 "\nIMPORTANT: Board will stay powered - session remains active indefinitely."
                 "\nTo keep board running: Leave this terminal open (do NOT close it)"
-                "\nTo manually power off board later: Use separate systest session with 'power 0'"
-                "\n[Press Ctrl+C when you're completely done to release the board]\n",
+                "\nTo manually release board later: Use 'systest -k <jobid>' (see 'systest -h' for options)"
+                "\n[Press Ctrl+C when done - board stays powered, use 'systest -k <jobid>' to release]\n",
                 flush=True,
             )
             # Keep the session alive indefinitely - do NOT exit automatically
@@ -1372,7 +1318,7 @@ def main() -> int:
             except (KeyboardInterrupt, EOFError):
                 print("\n[Keep-alive] Session interrupted by user.")
                 print("IMPORTANT: Board will remain powered - no automatic power-off.")
-                print(f"Board {boardname} is still running. Use manual 'power 0' command when ready.")
+                print(f"Board {boardname} is still running. Use 'systest -k <jobid>' to release when ready.")
 
             # Exit immediately when keep-alive is used - DO NOT call cleanup functions
             # This prevents automatic power-off and leaves board running
@@ -1383,13 +1329,18 @@ def main() -> int:
             cleanup_ssh_xsdb_session(child2, boardname)
             child2 = None
 
-        cleanup_systest_session(child, board_prompt)
+        # Only cleanup systest session if NOT in keep-alive mode
+        if not getattr(args, 'keep_alive', False):
+            cleanup_systest_session(child, board_prompt)
+        else:
+            print(f"[Keep-alive] Board {boardname} remains powered - systest session left active.")
+
         return 0
     except (pexpect.TIMEOUT, pexpect.EOF, Exception) as e:
         # If this is a KeyboardInterrupt during keep-alive mode, don't run cleanup
         if isinstance(e, KeyboardInterrupt) and getattr(args, 'keep_alive', False):
             print(f"\n[Keep-alive] KeyboardInterrupt during keep-alive mode - board remains powered.")
-            print(f"Board {boardname} is still running. Use manual 'power 0' command when ready.")
+            print(f"Board {boardname} is still running. Use 'systest -k <jobid>' to release when ready.")
             return 0
 
         print(f"\n[ERROR] {e}", file=sys.stderr)
@@ -1405,7 +1356,13 @@ def main() -> int:
             uart_child = None
         if child2 is not None:
             cleanup_ssh_xsdb_session(child2, boardname)
-        cleanup_systest_session(child, board_prompt)
+
+        # Only cleanup systest session if NOT in keep-alive mode
+        if not getattr(args, 'keep_alive', False):
+            cleanup_systest_session(child, board_prompt)
+        else:
+            print(f"[Keep-alive] Exception occurred but board {boardname} remains powered.")
+
         _fail(f"exception or XSDB timeout: {e}", show_manual=True, child_obj=child)
         return 1
 

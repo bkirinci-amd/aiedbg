@@ -42,7 +42,6 @@ from aiedbg.core_status import (
     summarize_core_status,
 )
 from aiedbg.tile_map import enumerate_tiles
-from aiedbg._discovery import find_best_server
 
 _KIND_LABEL = {"shim": "Shim", "memtile": "MemTile", "aie": "AIE", "unknown": "Unknown"}
 
@@ -68,15 +67,6 @@ def _resolve_endpoint(args: argparse.Namespace) -> tuple[str, int]:
     if getattr(args, "host", None):
         return args.host, int(args.port)
 
-    # Auto-discovery logic
-    if getattr(args, "auto_discover", False):
-        server = find_best_server()
-        if server:
-            host, port_str = server.split(':')
-            print(f"Auto-discovered server: {host}:{port_str}")
-            return host, int(port_str)
-        else:
-            raise ValueError("No debug servers found")
 
     # Environment variables (simple proxy support)
     if os.environ.get('AIEDBG_PROXY_HOST'):
@@ -120,12 +110,7 @@ def _cmd_scan_cores(
 ) -> None:
     aie_tiles = [t for t in tiles if t["kind"] == "aie"]
     reqs = [(int(t["col"]), int(t["row"]), CORE_STATUS_OFFSET) for t in aie_tiles]
-    # Use much longer timeout for AI operations or very large timeout if AIEDBG_NO_TIMEOUT is set
-    if os.environ.get("AIEDBG_NO_TIMEOUT", "").lower() in ("1", "true", "yes"):
-        timeout = 86400.0  # 24 hours (effectively unlimited)
-    else:
-        # Much more generous timeout for AI operations
-        timeout = max(3600.0, 2.0 * len(reqs) + 120.0)
+    timeout = max(120.0, 0.25 * len(reqs) + 10.0)
     values = read_regs_sequence(host, port, reqs, timeout=timeout)
     cores: list[dict] = []
     for t, reg in zip(aie_tiles, values):
@@ -167,11 +152,6 @@ def main() -> int:
         "--target",
         default=None,
         help="baremetal://HOST[:PORT] (default port 5555)",
-    )
-    root.add_argument(
-        "--auto-discover",
-        action="store_true",
-        help="Automatically discover debug server",
     )
 
     sub = root.add_subparsers(dest="command", required=True)
