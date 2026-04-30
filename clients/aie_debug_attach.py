@@ -381,7 +381,7 @@ def _print_uart_com0_capture_deferred(
         lines_copy = list(uart_lines)
     blob = "\n".join(lines_copy)
     print(
-        "\n[COM0] console 2 — PS UART (during customer load; after `con`: idle `--com0-idle-seconds` or cap `--com0-seconds`)",
+        "\n[COM0] console 2 — PS UART",
         flush=True,
     )
     print("---", flush=True)
