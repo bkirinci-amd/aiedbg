@@ -65,7 +65,7 @@ xsdb% dow -force /home/<your_username>/vek280.elf
 xsdb% con
 ```
 
-#### Console 2b — debug server ELF (second xsdb: pick an **available** APU)
+#### Console — debug server ELF (second xsdb: pick an **available** APU)
 
 Use another APU than the one running the customer app (`tar` to a free Cortex-A core; example used `7` below—confirm with `tar` in xsdb on your image).
 

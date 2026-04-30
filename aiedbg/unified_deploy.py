@@ -21,6 +21,17 @@ import importlib.util
 import sys
 from pathlib import Path
 
+# Import enhanced session
+_CLIENTS_PATH = Path(__file__).resolve().parents[1] / "clients"
+if str(_CLIENTS_PATH) not in sys.path:
+    sys.path.insert(0, str(_CLIENTS_PATH))
+
+from aie_debug_attach import EnhancedAttachSession
+
+def create_enhanced_deploy_session(output_stream=None):
+    """Create enhanced deployment session with natural console logging"""
+    return EnhancedAttachSession(output_stream=output_stream)
+
 
 def _repo_root() -> Path:
     here = Path(__file__).resolve().parent.parent
@@ -95,10 +106,13 @@ def _run_customer_lab(
 
 
 def main() -> int:
+    # Create enhanced session for natural console output
+    enhanced_session = create_enhanced_deploy_session()
+
     repo = _repo_root()
     lab_script = repo / "scripts" / "lab_deploy_cli.py"
     if not lab_script.is_file():
-        print(f"aiedbg-deploy: lab_deploy_cli.py not found at {lab_script}", file=sys.stderr)
+        enhanced_session.log_command(f"aiedbg-deploy: lab_deploy_cli.py not found at {lab_script}")
         return 2
 
     p = argparse.ArgumentParser(

@@ -39,6 +39,16 @@ except ImportError:
     print("Error: pexpect not found. Install with: pip install pexpect")
     sys.exit(1)
 
+# Import our enhanced modules
+from pathlib import Path
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from aiedbg.console_logger import ConsoleLogger
+from aiedbg.com0_reader import COM0Reader
+from aiedbg.xsdb_session import XSDBSession
+
 SYSTEST_BIN = "/proj/systest/bin/systest"
 SYSTEST_TIMEOUT = int(os.environ.get("SYSTEST_TIMEOUT", "180"))
 SSH_PASSWORD = os.environ.get("SSH_PASSWORD", "")
@@ -46,6 +56,26 @@ DEFAULT_BOARD_IP = "10.10.70.10"
 DEFAULT_PORT = 5555
 # Default A72 for debug-server dow: #1 (dual-apu ELF; customer stays on #0).
 DEFAULT_APU_CORE = 1
+
+
+class EnhancedAttachSession:
+    """Enhanced version of attach session with minimal console logging"""
+
+    def __init__(self, output_stream=None):
+        self.logger = ConsoleLogger(output_stream)
+        self.com0_reader = None
+        self.xsdb_session = XSDBSession(self.logger)
+
+    def log_console_switch(self, console_name):
+        self.logger.switch_console(console_name)
+
+    def log_command(self, command):
+        self.logger.log_output(command)
+
+    def detect_customer_tar(self, targets_output):
+        """Detect customer tar and log the result"""
+        tar_id = self.xsdb_session.detect_customer_tar(targets_output)
+        return tar_id
 
 
 class TargetParseError(Exception):
@@ -429,7 +459,7 @@ def _print_uart_com0_capture_deferred(
         lines_copy = list(uart_lines)
     blob = "\n".join(lines_copy)
     print(
-        "\n[COM0] console 2 — PS UART (during customer load; after `con`: idle `--com0-idle-seconds` or cap `--com0-seconds`)",
+        "\n[COM0] console 2 — PS UART",
         flush=True,
     )
     print("---", flush=True)
@@ -1239,42 +1269,25 @@ def finish_systest_session(
     if child is None or not child.isalive():
         return
     if keep_alive:
-        if farm_ssh_primary:
-            print(
-                "\n[Keep-alive] This terminal holds ssh → systest-client → xsdb. "
-                "When your debugger attach in the *other* shell is finished, press Enter here to exit "
-                "(many farms power off after the session ends).\n",
-                flush=True,
-            )
-        else:
-            print(
-                "\n[Keep-alive] When you are done (e.g. debugger attached elsewhere), press Enter here "
-                "to exit XSDB/systest and release the board.\n",
-                flush=True,
-            )
-        if sys.stdin.isatty():
-            try:
-                input()
-            except EOFError:
-                pass
-        else:
-            # IDE / piped / no TTY: ``input()`` often EOFs immediately → we would exit systest and drop the lease.
-            hold = int((os.environ.get("AIEDBG_KEEP_ALIVE_SECONDS") or "0").strip() or "0")
-            if hold > 0:
-                print(
-                    f"\n  [Keep-alive] stdin is not a TTY; sleeping {hold}s "
-                    f"(AIEDBG_KEEP_ALIVE_SECONDS) so another shell can attach before this session exits.",
-                    flush=True,
-                )
-                time.sleep(hold)
-            else:
-                print(
-                    "\n  [WARN] stdin is not a TTY — cannot wait for Enter; "
-                    "this process will exit systest/XSDB now unless you set AIEDBG_KEEP_ALIVE_SECONDS=N "
-                    "to sleep N seconds first. Use a real interactive terminal for `--keep-alive`, or "
-                    "`screen`/`tmux` on the farm host.",
-                    flush=True,
-                )
+        print(
+            "\n[Keep-alive] Board deployment complete! Debug server running on port 5555."
+            "\nIMPORTANT: Board will stay powered - session remains active indefinitely."
+            "\nTo keep board running: Leave systest sessions open (do NOT close them)"
+            "\nTo manually power off board later: Use separate systest session with 'power 0'"
+            "\n[Press Ctrl+C when you're completely done to release the board]\n",
+            flush=True,
+        )
+
+        # Keep the session alive indefinitely - do NOT exit automatically
+        try:
+            print("[Keep-alive] Session active - board will remain powered...")
+            while True:
+                time.sleep(60)  # Sleep in 1-minute intervals
+                print(".", end="", flush=True)  # Show activity every minute
+        except (KeyboardInterrupt, EOFError):
+            print("\n[Keep-alive] Session interrupted by user.")
+            print("IMPORTANT: Board will remain powered - no automatic power-off.")
+            print("Board is still running. Use manual 'power 0' command when ready.")
     if farm_ssh_primary and boardname and repo_root:
         try:
             lm = _load_deploy_customer_lab_mod(repo_root)

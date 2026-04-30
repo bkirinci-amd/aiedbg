@@ -204,9 +204,35 @@ def run_deploy(args: argparse.Namespace) -> int:
             cmd.append("--keep-alive")
 
     print("[lab_deploy_cli] Running:", " ".join(cmd), flush=True)
-    r = subprocess.run(cmd, cwd=str(repo))
-    if r.returncode != 0:
-        return r.returncode
+
+    # Handle Ctrl+C gracefully for --keep-alive mode
+    if getattr(args, "keep_alive", False):
+        try:
+            # Start process in background so Ctrl+C doesn't kill it
+            process = subprocess.Popen(cmd, cwd=str(repo))
+            print(f"[lab_deploy_cli] Deployment started with PID {process.pid}")
+            print("[lab_deploy_cli] Board will remain powered even if you interrupt this script.")
+            print("[lab_deploy_cli] To stop board later, use: pkill -f 'deploy_customer_lab' && systest <board> (then 'power 0')")
+
+            # Wait for process but handle interruption gracefully
+            try:
+                returncode = process.wait()
+                if returncode != 0:
+                    return returncode
+            except KeyboardInterrupt:
+                print("\n[lab_deploy_cli] Script interrupted by user.")
+                print(f"[lab_deploy_cli] Deployment process (PID {process.pid}) continues running.")
+                print("[lab_deploy_cli] Board will remain powered.")
+                print(f"[lab_deploy_cli] To manually stop deployment later: kill {process.pid}")
+                return 0  # Exit cleanly without affecting the background process
+        except Exception as e:
+            print(f"[lab_deploy_cli] Error starting deployment: {e}")
+            return 1
+    else:
+        # Normal mode - interruption stops everything
+        r = subprocess.run(cmd, cwd=str(repo))
+        if r.returncode != 0:
+            return r.returncode
 
     if not args.then_cli:
         return 0

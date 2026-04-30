@@ -109,19 +109,22 @@ Each section has:
 
 ## 6. Summary comparison
 
-| | GDB | CUDA-GDB | ROCgdb / dbgapi | Vitis-AI | **AIEdbg (today)** |
+| | GDB | CUDA-GDB | ROCgdb / dbgapi | Vitis-AI | **AIEdbg (VEK280)** |
 |---|-----|----------|-----------------|----------|---------------------|
-| Target | CPU | NVIDIA GPU | AMD GPU | DPU | **AMD AIE (VEK280)** |
+| Target | CPU | NVIDIA GPU | AMD GPU | DPU | **AMD AIE Gen2 (VEK280)** |
 | Wire | RSP / MI | GDB-shaped | Driver + API | N/A | **Binary TCP :5555** |
 | Symbols | Built-in | Built-in | Built-in | N/A | **Planned (host)** |
 | Invasive | Often halts | Often halts | Often halts | N/A | **Non-invasive** (separate A72) |
-| Baremetal agent | gdbserver | No | No | No | **Yes (lwIP)** |
+| Baremetal agent | gdbserver | No | No | No | **Yes (lwIP on VEK280)** |
 
 **AIEdbg differentiators (keep investing here)**
 
-- **Short, certifiable wire spec** (`binary_protocol.h` + [aiedbg-low-level-api.md](aiedbg-low-level-api.md)).  
-- **Farm TCP proxy + `python3 -m aiedbg`** for laptops without L2 route; no per-command SSH for tile/reg/mem reads.  
+- **Short, certifiable wire spec** (`binary_protocol.h` + [aiedbg-low-level-api.md](aiedbg-low-level-api.md)).
+- **Farm TCP proxy + `python3 -m aiedbg`** for laptops without L2 route; no per-command SSH for tile/reg/mem reads.
+- **Persistent proxy infrastructure** with tmux for reliable AI agent operations and connection recovery.
+- **Automated setup and troubleshooting** with integrated connection diagnostics.
 - **Tile coordinates** as first-class parameters — non-negotiable for AIE.
+- **VEK280-focused** with optimized chanterelle19 farm host configuration.
 
 **Gaps to close (roadmap, not regressions)**
 
@@ -131,7 +134,41 @@ Each section has:
 
 ---
 
-## 7. Action list for designers (priority-shaped)
+## 7. Farm Proxy Infrastructure
+
+**What it is:** TCP relay system that allows AI agents and laptops to access board debug servers through farm hosts without requiring SSH for each command.
+
+**Architecture:**
+```
+Laptop/AI Agent → VEK280 Farm Host Proxy → VEK280 Debug Server
+     (laptop)         (chanterelle19)        (10.10.70.10:5555)
+```
+
+**Integrate into aiedbg**
+
+| Component | Implementation |
+|-----------|----------------|
+| **Proxy Binary** | Simple C TCP forwarder (`proxy/proxy.c`) compiled on farm host |
+| **Persistent Operation** | tmux session ensures proxy survives SSH disconnects |
+| **Environment Configuration** | `AIEDBG_PROXY_HOST` and `AIEDBG_PROXY_PORT` for automatic routing |
+| **Automated Setup** | `setup_ai_agent_debugging.sh` with troubleshooting and recovery |
+| **Connection Testing** | Systematic diagnostics using `nc` and aiedbg commands |
+| **VEK280 Support** | Optimized configuration for VEK280 (10.10.70.10) via chanterelle19 |
+
+**Benefits for AI Agents:**
+- **No SSH per command** - single persistent connection
+- **Timeout handling** - `AIEDBG_NO_TIMEOUT=1` for long AI operations
+- **Connection recovery** - automatic proxy and debug server restart
+- **Systematic troubleshooting** - built-in diagnostic capabilities
+
+**Do not chase**
+- Complex VPN solutions - simple TCP forwarding is sufficient and reliable
+- Per-command SSH tunneling - defeats the purpose of persistent connections
+- Native board access for every laptop - farm proxy is the scalable solution
+
+---
+
+## 8. Action list for designers (priority-shaped)
 
 1. **Preserve** thin server / thick host — any new firmware opcode must justify latency or safety; prefer host decoders first.  
 2. **Treat `--json` as a public API** — stable keys matter for MCP (optional) and CI.  

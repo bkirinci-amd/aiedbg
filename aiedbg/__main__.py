@@ -120,7 +120,12 @@ def _cmd_scan_cores(
 ) -> None:
     aie_tiles = [t for t in tiles if t["kind"] == "aie"]
     reqs = [(int(t["col"]), int(t["row"]), CORE_STATUS_OFFSET) for t in aie_tiles]
-    timeout = max(120.0, 0.25 * len(reqs) + 10.0)
+    # Use much longer timeout for AI operations or very large timeout if AIEDBG_NO_TIMEOUT is set
+    if os.environ.get("AIEDBG_NO_TIMEOUT", "").lower() in ("1", "true", "yes"):
+        timeout = 86400.0  # 24 hours (effectively unlimited)
+    else:
+        # Much more generous timeout for AI operations
+        timeout = max(3600.0, 2.0 * len(reqs) + 120.0)
     values = read_regs_sequence(host, port, reqs, timeout=timeout)
     cores: list[dict] = []
     for t, reg in zip(aie_tiles, values):

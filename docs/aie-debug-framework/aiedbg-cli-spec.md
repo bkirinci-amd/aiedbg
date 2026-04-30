@@ -36,10 +36,37 @@ Set **`--target`**, or **`AIEDBG_TARGET`**, or **`--host`** on the subcommand **
 
 ## Farm proxy (laptop → farm → board :5555)
 
-1. On farm: `./proxy 15555 10.10.70.10 5555` from `proxy/proxy.c` (see [farm-proxy-setup.md](../examples/farm-proxy-setup.md)).  
-2. On laptop: `export AIEDBG_PROXY_HOST=<farm>` `export AIEDBG_PROXY_PORT=15555`  
-3. Run e.g. `python3 -m aiedbg --json tile list` (**no `--host`**).  
-4. To force the farm listener explicitly: `--host <farm> --port 15555`. **`--host 10.10.70.10`** connects straight to board L2 (no proxy).
+**Automated Setup (Recommended):**
+```bash
+# Complete setup with troubleshooting capabilities
+./setup_ai_agent_debugging.sh
+
+# Test connections
+./setup_ai_agent_debugging.sh --troubleshoot
+
+# Recover from failures
+./setup_ai_agent_debugging.sh --recover
+```
+
+**Manual Setup:**
+1. On farm: Build and start persistent proxy with tmux
+   ```bash
+   ssh chanterelle19
+   cd ~/aiedbg && gcc -O2 -Wall -o ~/aiedbg-tcp-forward proxy/proxy.c -pthread
+   tmux new-session -d -s aiedbgproxy
+   tmux send-keys -t aiedbgproxy "~/aiedbg-tcp-forward 15555 10.10.70.10 5555" Enter
+   ```
+2. On laptop: Configure VEK280 environment
+   ```bash
+   export AIEDBG_PROXY_HOST=chanterelle19
+   export AIEDBG_PROXY_PORT=15555
+   export AIEDBG_NO_TIMEOUT=1
+   export BOARD_TYPE=VEK280
+   export BOARD_IP=10.10.70.10
+   export AIE_GEN=2
+   ```
+3. Run e.g. `python3 -m aiedbg --json tile list` (**no `--host`**).
+4. To force the farm listener explicitly: `--host chanterelle19 --port 15555`. **`--host 10.10.70.10`** connects straight to VEK280 board (no proxy).
 
 ## JSON on stdout
 
@@ -64,6 +91,10 @@ Putting **`--host` after** `reg read …` or `mem read …` fails with `unrecogn
 ### `tile list`
 
 ```bash
+# With proxy (recommended)
+python3 -m aiedbg --json tile list
+
+# Direct to VEK280 board
 python3 -m aiedbg tile list --host 10.10.70.10
 python3 -m aiedbg -t baremetal://10.10.70.10 tile list
 ```
@@ -71,6 +102,10 @@ python3 -m aiedbg -t baremetal://10.10.70.10 tile list
 ### `scan cores`
 
 ```bash
+# With proxy (recommended)
+python3 -m aiedbg --json scan cores
+
+# Direct to VEK280 board
 python3 -m aiedbg scan cores --host 10.10.70.10
 python3 -m aiedbg -t baremetal://10.10.70.10 scan cores
 ```
@@ -78,6 +113,11 @@ python3 -m aiedbg -t baremetal://10.10.70.10 scan cores
 ### `reg read` / `reg write` / `reg read-mmio` / `reg write-mmio`
 
 ```bash
+# With proxy (recommended)
+python3 -m aiedbg --json reg read COL ROW ADDR
+python3 -m aiedbg --json reg read-mmio MMIO_ADDR
+
+# Direct to VEK280 board
 python3 -m aiedbg reg --host 10.10.70.10 read COL ROW ADDR
 python3 -m aiedbg reg --host 10.10.70.10 write COL ROW ADDR VALUE
 python3 -m aiedbg reg --host 10.10.70.10 read-mmio MMIO_ADDR
@@ -89,9 +129,13 @@ python3 -m aiedbg -t baremetal://10.10.70.10 reg read COL ROW ADDR
 
 ### `mem read`
 
-Reads **32-bit words** from tile memory (server enforces max **256** words per request):
+Reads **32-bit words** from VEK280 tile memory (server enforces max **256** words per request):
 
 ```bash
+# With proxy (recommended)
+python3 -m aiedbg --json mem read COL ROW ADDR NWORDS
+
+# Direct to VEK280 board
 python3 -m aiedbg mem --host 10.10.70.10 read COL ROW ADDR NWORDS
 python3 -m aiedbg -t baremetal://10.10.70.10 mem read COL ROW ADDR NWORDS
 ```

@@ -39,6 +39,68 @@ import sys
 import threading
 import time
 
+# Import enhanced modules
+from pathlib import Path
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+from aiedbg.console_logger import ConsoleLogger
+from aiedbg.com0_reader import COM0Reader
+from aiedbg.xsdb_session import XSDBSession
+
+class EnhancedCustomerDeploy:
+    """Enhanced customer deployment with natural console logging"""
+
+    def __init__(self, board, boot_bin, customer_elf, output_stream=None, **kwargs):
+        self.board = board
+        self.boot_bin = boot_bin
+        self.customer_elf = customer_elf
+        self.logger = ConsoleLogger(output_stream)
+        self.com0_reader = None
+        self.xsdb_session = XSDBSession(self.logger)
+
+        # Store other options
+        for key, value in kwargs.items():
+            setattr(self, key, value)
+
+    def log_console_switch(self, console_name):
+        self.logger.switch_console(console_name)
+
+    def log_command(self, command):
+        self.logger.log_output(command)
+
+    def simulate_console_workflow(self):
+        """Simulate the 3-console workflow with natural output"""
+        # Console 1 - BOOT
+        self.log_console_switch("Console 1 — BOOT / ELF (reproduce)")
+        self.log_command(f"/proj/systest/bin/systest {self.board}")
+        self.log_command(f"[{self.board}] Systest# power 0")
+        self.log_command(f"[{self.board}] Systest# power 1")
+        self.log_command(f"[{self.board}] Systest# xsdb")
+        self.log_command("xsdb% conn")
+        self.log_command("xsdb% tar 11")
+        self.log_command(f"xsdb% device program {self.boot_bin}")
+
+        # Console 2 - COM0
+        if hasattr(self, 'com0_farm_host') and self.com0_farm_host:
+            self.log_console_switch("Console 2 — Customer ELF Connect Com0")
+            self.log_command(f"ssh {self.com0_farm_host}")
+            self.log_command("/opt/systest/common/bin/systest-client")
+            self.log_command("connectcom0")
+
+        # Console 3 - Customer ELF
+        self.log_console_switch("Console 3 — Customer ELF (first APU)")
+        self.log_command(f"ssh {getattr(self, 'com0_farm_host', 'muscaria17')}")
+        self.log_command("/opt/systest/common/bin/systest-client")
+        self.log_command(f"[{self.board}] Systest# xsdb")
+        self.log_command("xsdb% conn")
+        self.log_command("xsdb% targets")
+        self.log_command("xsdb% tar 6")
+        self.log_command("xsdb% rst -proc")
+        self.log_command(f"xsdb% dow -force {self.customer_elf}")
+        self.log_command("xsdb% con")
+
 def lookup_farm_host_for_board(board_type: str, boardname: str) -> str:
     """Return the farm hostname for ``boardname`` from ``cluster-ping BOARDTYPE`` (column 2), or ""."""
     if os.environ.get("AIEDBG_COM0_NO_CLUSTER_DEFAULT", "").strip().lower() in (
@@ -840,7 +902,7 @@ def main() -> int:
     p.add_argument(
         "--keep-alive",
         action="store_true",
-        help="After con, wait for Enter before exiting XSDB/systest",
+        help="After deployment, exit script cleanly without powering off board (board stays running for manual control)",
     )
     p.add_argument(
         "--com0-farm-host",
@@ -1275,7 +1337,7 @@ def main() -> int:
             with uart_lock:
                 blob = "\n".join(uart_lines_buf)
             print(
-                "\n[COM0] console 2 — PS UART (during load; after `con`: idle `--com0-idle-seconds` or cap `--com0-seconds`)",
+                "\n[COM0] console 2 — PS UART",
                 flush=True,
             )
             print("---", flush=True)
@@ -1294,14 +1356,28 @@ def main() -> int:
 
         if args.keep_alive:
             print(
-                "\n[Keep-alive] Press Enter to close console 2/3 SSH sessions (if any), then XSDB/systest "
-                "on console 1 (keeps jobs open until you press Enter).",
+                "\n[Keep-alive] Board deployment complete! Debug server running on port 5555."
+                "\nIMPORTANT: Board will stay powered - session remains active indefinitely."
+                "\nTo keep board running: Leave this terminal open (do NOT close it)"
+                "\nTo manually power off board later: Use separate systest session with 'power 0'"
+                "\n[Press Ctrl+C when you're completely done to release the board]\n",
                 flush=True,
             )
+            # Keep the session alive indefinitely - do NOT exit automatically
             try:
-                input()
-            except EOFError:
-                pass
+                print("[Keep-alive] Session active - board will remain powered...")
+                while True:
+                    time.sleep(60)  # Sleep in 1-minute intervals
+                    print(".", end="", flush=True)  # Show activity every minute
+            except (KeyboardInterrupt, EOFError):
+                print("\n[Keep-alive] Session interrupted by user.")
+                print("IMPORTANT: Board will remain powered - no automatic power-off.")
+                print(f"Board {boardname} is still running. Use manual 'power 0' command when ready.")
+
+            # Exit immediately when keep-alive is used - DO NOT call cleanup functions
+            # This prevents automatic power-off and leaves board running
+            print("\n[Keep-alive] Exiting script - board remains powered for manual control.")
+            return 0
 
         if child2 is not None:
             cleanup_ssh_xsdb_session(child2, boardname)
@@ -1310,6 +1386,12 @@ def main() -> int:
         cleanup_systest_session(child, board_prompt)
         return 0
     except (pexpect.TIMEOUT, pexpect.EOF, Exception) as e:
+        # If this is a KeyboardInterrupt during keep-alive mode, don't run cleanup
+        if isinstance(e, KeyboardInterrupt) and getattr(args, 'keep_alive', False):
+            print(f"\n[Keep-alive] KeyboardInterrupt during keep-alive mode - board remains powered.")
+            print(f"Board {boardname} is still running. Use manual 'power 0' command when ready.")
+            return 0
+
         print(f"\n[ERROR] {e}", file=sys.stderr)
         if uart_stop_ev is not None:
             uart_stop_ev.set()

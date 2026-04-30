@@ -19,30 +19,40 @@ Two phases, in order:
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  Developer workstation (optional)                                       │
-│       │  ssh                                                            │
+│  Developer workstation / AI Agent                                       │
+│       │                                                                 │
+│       │ AIEDBG_PROXY_HOST + AIEDBG_PROXY_PORT                          │
 │       ▼                                                                 │
 │  ┌──────────────────────────────────────────────────────────────────┐   │
-│  │  Farm host (x86) — must route to board L2                        │   │
+│  │  Farm host (x86) — persistent TCP proxy                          │   │
 │  │                                                                  │   │
-│  │   python3 -m aiedbg …        ──┐                                 │   │
-│  │   resnet_binary_client.py …  ──┼── TCP :5555                     │   │
-│  │   (aiedbg.baremetal)          │                                  │   │
-│  └─────────────────────────────────┼────────────────────────────────┘   │
-└────────────────────────────────────┼────────────────────────────────────┘
-                                     │
+│  │   ┌─tmux: aiedbg-tcp-forward──┐     python3 -m aiedbg …          │   │
+│  │   │  listen :15555             │     resnet_binary_client.py … ──┼─┐ │
+│  │   │  forward → board:5555      ├─────(aiedbg.baremetal)           │ │ │
+│  │   └────────────────────────────┘                                 │ │ │
+│  └─────────────────────────────────────────────────────────────────┼─┘ │
+└────────────────────────────────────────────────────────────────────┼───┘
+                                                                     │
+                            TCP :5555 ─────────────────────────────────┘
                                      ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  Versal APU — A72 baremetal (e.g. VEK280 lab)                           │
+│  Versal APU — A72 baremetal (VEK280/VCK190/VEK385)                      │
 │  ┌──────────────────────────────────────────────────────────────────┐   │
 │  │  main.c (lwIP + GEM) → debug_server.c + binary_protocol.h        │   │
 │  │  → aie_debug_handler / xaie_integration (shared src)            │   │
+│  │  → Enhanced timeout support (AIEDBG_NO_TIMEOUT)                │   │
 │  └───────────────────────────────┬──────────────────────────────────┘   │
 │                                  │ XAie / MMIO                          │
 │                                  ▼                                      │
 │                         AIE array (AIEML tile grid)                     │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
+
+**Enhanced Architecture Features (April 2026):**
+- **Persistent proxy**: tmux-based TCP forwarding survives SSH disconnects
+- **AI agent support**: Enhanced timeout handling and systematic troubleshooting
+- **Multi-board support**: VCK190 (Gen1), VEK280/VEK385 (Gen2) with board-specific IPs
+- **Automated setup**: `setup_ai_agent_debugging.sh` with recovery capabilities
 
 The `Board IP : …` line in the deploy banner is host-only: post-deploy ping/TCP checks and printed examples. It comes from `--board-ip`, then `AIEDBG_BOARD_IP`, then default `10.10.70.10`. It does **not** configure the NIC—match it to the real board address or override the flag.
 
