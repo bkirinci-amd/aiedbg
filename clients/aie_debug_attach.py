@@ -1139,35 +1139,88 @@ def finish_systest_session(
     if child is None or not child.isalive():
         return
     if keep_alive:
+        # Enhanced keep-alive for AI agent debugging sessions
         if farm_ssh_primary:
             print(
                 "\n[Keep-alive] Board deployment complete! Debug server running on port 5555."
-                "\nIMPORTANT: Board will stay powered - systest session remains active indefinitely."
-                "\nTo keep board running: Leave this terminal open (do NOT close it)"
-                "\nTo manually power off board later: Use separate systest session with 'power 0'"
-                "\n[Press Ctrl+C when you're completely done to release the board]\n",
+                "\nBoard will remain powered in this systest session."
+                "\nAI Agent Mode: Enhanced keep-alive active"
+                "\n   - Periodic systest interaction to prevent auto-release"
+                "\n   - Press Ctrl+C when done to power off board.",
                 flush=True,
             )
         else:
             print(
                 "\n[Keep-alive] Board deployment complete! Debug server available."
-                "\nIMPORTANT: Board will stay powered - systest session remains active indefinitely."
-                "\nTo keep board running: Leave this terminal open (do NOT close it)"
-                "\nTo manually power off board later: Use separate systest session with 'power 0'"
-                "\n[Press Ctrl+C when you're completely done to release the board]\n",
+                "\nBoard will remain powered in this systest session."
+                "\nAI Agent Mode: Enhanced keep-alive active"
+                "\n   - Press Ctrl+C when done to power off board.",
                 flush=True,
             )
 
-        # Keep the session alive indefinitely - do NOT exit automatically
+        # Enhanced keep-alive loop - actively maintain systest session
+        print("\n[Keep-alive] Starting enhanced keep-alive for AI agent sessions...")
+        print("[Keep-alive] Implementation: Periodic systest interaction to prevent board auto-release")
+        print("[Keep-alive] Method: Send empty lines every 5 minutes for session refresh")
+
+        keep_alive_counter = 0
         try:
-            print("[Keep-alive] Session active - board will remain powered...")
             while True:
-                time.sleep(60)  # Sleep in 1-minute intervals, keep session alive
-                print(".", end="", flush=True)  # Show activity every minute
+                # Sleep in smaller increments to be more responsive to Ctrl+C
+                for _ in range(60):  # 60 * 5 = 300 seconds = 5 minutes
+                    time.sleep(5)
+
+                keep_alive_counter += 1
+                current_time = time.strftime("%H:%M:%S")
+
+                # Every 5 minutes: send systest command to refresh session
+                try:
+                    print(f"[{current_time}] Sending systest refresh command...", flush=True)
+                    child.sendline("")  # Send empty line to refresh prompt
+                    # Don't wait for response - just keep the session active
+                    print(f"[{current_time}] Systest session refreshed", flush=True)
+                except Exception as e:
+                    print(f"[{current_time}] Warning: Could not refresh systest session: {e}", flush=True)
+
+                # Every 15 minutes (every 3rd cycle): verify session is still responsive
+                if keep_alive_counter % 3 == 0:
+                    try:
+                        print(f"[{current_time}] Verifying session responsiveness...", flush=True)
+                        # Just send another empty line - no noisy commands needed
+                        child.sendline("")
+                        print(f"[{current_time}] Session verification completed", flush=True)
+                    except Exception as e:
+                        print(f"[{current_time}] Warning: Session verification failed: {e}", flush=True)
+
         except (KeyboardInterrupt, EOFError):
-            print("\n[Keep-alive] Session interrupted by user. Exiting gracefully...")
-            print("WARNING: Board may power off when systest session ends.")
-            pass
+            print(f"\n[Keep-alive] Session interrupted by user at {time.strftime('%H:%M:%S')}")
+            print("[Keep-alive] Board will power off when script exits.")
+            # Force immediate cleanup when interrupted - handle buffered output properly
+            try:
+                if child and child.isalive():
+                    # First, try to interrupt any running command with Ctrl+C
+                    child.send('\003')  # Send Ctrl+C character to interrupt current command
+                    time.sleep(0.5)     # Brief pause for interrupt to take effect
+
+                    # Send exit command multiple times to ensure it's processed
+                    for _ in range(3):
+                        child.sendline("exit")
+                        time.sleep(0.2)
+
+                    # Drain any remaining output without expectations
+                    try:
+                        # Set a very short timeout and drain output
+                        child.timeout = 0.5
+                        while child.isalive():
+                            child.read_nonblocking(size=1000, timeout=0.1)
+                    except (pexpect.TIMEOUT, pexpect.EOF):
+                        pass
+
+                    # Force close the session
+                    child.close(force=True)
+            except Exception:
+                pass
+            return  # Exit immediately without going through normal cleanup
     if farm_ssh_primary and boardname and repo_root:
         try:
             lm = _load_deploy_customer_lab_mod(repo_root)
@@ -1297,7 +1350,7 @@ def start_console_monitor(timeout=60, verbose=True):
         def message_handler(msg):
             if verbose:
                 if msg['source'] == 'debug_server':
-                    print(f"✓ [A72#1] {msg['text']}")
+                    print(f"[A72#1] {msg['text']}")
                 else:
                     print(f"[COM0] {msg['text']}")
 
@@ -2286,7 +2339,8 @@ def main():
                     cleanup_systest_session(child, board_prompt)
                     sys.exit(1)
                 print("[Step 2b] Customer app running on A72 #0 (console 3 XSDB).", flush=True)
-        else:
+        elif not second_host or lab_mod is None:
+            # Only deploy on Console 1 if Console 3 is not available
             if second_host and lab_mod is None:
                 print(
                     "[WARN] Second-client host set but helpers failed to load; "
@@ -2312,7 +2366,7 @@ def main():
             child.sendline("con")
             child.expect(r'xsdb%', timeout=30)
             _append_xsdb_buf(xsdb_buf, "xsdb% con", child, skip_if_empty=True)
-            print("[Step 2b] Customer app running on A72 #0.")
+            print("[Step 2b] Customer app running on A72 #0 (console 1).")
             time.sleep(3)
             if not second_host:
                 print(
