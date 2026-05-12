@@ -10,9 +10,11 @@ Python tooling for AMD AIE hardware debugging on Versal platforms. Uses a TCP de
 git clone https://gitenterprise.xilinx.com/SSW-SIP/aiedbg.git
 cd aiedbg
 python3 -m pip install --user .
-```
 
+```
 ## Deploy Application 
+**Manual Setup:** See [buildfromsrc.md](buildfromsrc.md) for step-by-step commands to setup application if needed.
+
 Using vek280-4 and testknernel for example below:
 
 ```bash
@@ -47,5 +49,3 @@ Use aiedbg-vek280 skill to systematically debug my AIE application, analyze hard
 ```
 
 ---
-
-**Manual Setup:** See [buildfromsrc.md](buildfromsrc.md) for step-by-step commands.
