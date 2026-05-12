@@ -35,8 +35,6 @@ aiedbg-setup --board vek280-4
 
 **Test Debug Connection**
 ```bash
-export AIEDBG_PROXY_HOST=muscaria18  # Farm host from setup
-export AIEDBG_PROXY_PORT=15555
 python3 -m aiedbg --json scan cores
 ```
 
@@ -44,7 +42,7 @@ python3 -m aiedbg --json scan cores
 
 Use aiedbg for systematic AIE debugging:
 ```
-"Read aiedbg-vek280.md. The aiebarmetal teskternel application on vek280-4 is seems to be stuck after con.
+"Read aiedbg-vek280.md. The aiebarmetal teskternel application on vek280-4 seems to be stuck.
 Use aiedbg-vek280 skill to systematically debug my AIE application, analyze hardware state, and use it to determine the root cause."
 ```
 

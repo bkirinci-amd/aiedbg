@@ -21,6 +21,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socket
+import subprocess
 import sys
 
 from aiedbg.baremetal import (
@@ -59,6 +61,69 @@ def _add_host_port(p: argparse.ArgumentParser) -> None:
     p.add_argument("--port", type=int, default=5555)
 
 
+def _auto_discover_board() -> tuple[str, int] | None:
+    """Auto-discover active VEK280 board and farm host using cluster-ping."""
+
+    # Get list of VEK280 boards from cluster-ping
+    try:
+        cluster_cmd = ["/proj/systest/bin/cluster-ping", "vek280"]
+        result = subprocess.run(cluster_cmd, capture_output=True, text=True, timeout=10)
+
+        if result.returncode != 0:
+            return None
+
+        # Parse cluster-ping output to find boards with active users
+        user_boards = []     # Boards currently in use by sdas
+        recent_boards = []   # Boards recently used by sdas (muscaria18 farm host)
+        available_boards = []  # Available boards
+
+        for line in result.stdout.splitlines():
+            line = line.strip()
+            if not line or 'hostname' in line or 'vek280' not in line:
+                continue  # Skip header and empty lines
+
+            parts = line.split()
+            if len(parts) >= 3:
+                board_name = parts[0]  # e.g., vek280-4
+                farm_host = parts[1]   # e.g., muscaria18
+                status_info = ' '.join(parts[2:])  # Everything after farm host
+
+                # Priority 1: Boards currently in use by sdas
+                if 'sdas' in status_info:
+                    user_boards.append((board_name, farm_host))
+                # Priority 2: Boards on muscaria18 (where you've been working)
+                elif 'muscaria18' in farm_host and 'ok' in status_info:
+                    recent_boards.append((board_name, farm_host))
+                # Priority 3: Other available boards
+                elif 'ok' in status_info:
+                    available_boards.append((board_name, farm_host))
+
+        # Try boards in priority order
+        all_candidates = user_boards + recent_boards + available_boards
+
+        # Try candidates in priority order
+        for board_name, farm_host in all_candidates:
+            if _test_proxy_connection(farm_host, 15555):
+                print(f"Auto-discovered active board: {board_name} on {farm_host}:15555")
+                return farm_host, 15555
+
+    except (subprocess.TimeoutExpired, FileNotFoundError, Exception):
+        # cluster-ping not available or failed
+        pass
+
+    return None
+
+
+def _test_proxy_connection(host: str, port: int, timeout: float = 2.0) -> bool:
+    """Test if proxy port is responding on farm host."""
+    try:
+        sock = socket.create_connection((host, port), timeout=timeout)
+        sock.close()
+        return True
+    except (socket.error, OSError):
+        return False
+
+
 def _resolve_endpoint(args: argparse.Namespace) -> tuple[str, int]:
     target = args.target or os.environ.get("AIEDBG_TARGET")
     if target:
@@ -66,15 +131,19 @@ def _resolve_endpoint(args: argparse.Namespace) -> tuple[str, int]:
     if getattr(args, "host", None):
         return args.host, int(args.port)
 
-
-    # Environment variables (simple proxy support)
+    # Environment variables (explicit proxy configuration)
     if os.environ.get('AIEDBG_PROXY_HOST'):
         host = os.environ.get('AIEDBG_PROXY_HOST')
         port = int(os.environ.get('AIEDBG_PROXY_PORT', '15555'))
         print(f"Using proxy: {host}:{port}")
         return host, port
 
-    # Default behavior - try direct board
+    # Auto-discovery: find active VEK280 board and farm host
+    discovered = _auto_discover_board()
+    if discovered:
+        return discovered
+
+    # Default fallback - direct board connection
     return '10.10.70.10', 5555
 
 
