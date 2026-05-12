@@ -141,7 +141,7 @@ Each section has:
 **Architecture:**
 ```
 Laptop/AI Agent → VEK280 Farm Host Proxy → VEK280 Debug Server
-     (laptop)         (chanterelle19)        (10.10.70.10:5555)
+     (laptop)         (muscaria18)           (10.10.70.10:5555)
 ```
 
 **Integrate into aiedbg**
@@ -151,9 +151,9 @@ Laptop/AI Agent → VEK280 Farm Host Proxy → VEK280 Debug Server
 | **Proxy Binary** | Simple C TCP forwarder (`proxy/proxy.c`) compiled on farm host |
 | **Persistent Operation** | tmux session ensures proxy survives SSH disconnects |
 | **Environment Configuration** | `AIEDBG_PROXY_HOST` and `AIEDBG_PROXY_PORT` for automatic routing |
-| **Automated Setup** | `setup_ai_agent_debugging.sh` with troubleshooting and recovery |
+| **Automated Setup** | `setup_proxy.py` following ResNet flow (a-e steps) |
 | **Connection Testing** | Systematic diagnostics using `nc` and aiedbg commands |
-| **VEK280 Support** | Optimized configuration for VEK280 (10.10.70.10) via chanterelle19 |
+| **VEK280 Support** | Optimized configuration for VEK280 (10.10.70.10) via farm hosts |
 
 **Benefits for AI Agents:**
 - **No SSH per command** - single persistent connection

@@ -208,11 +208,10 @@ def run_deploy(args: argparse.Namespace) -> int:
     # Handle Ctrl+C gracefully for --keep-alive mode
     if getattr(args, "keep_alive", False):
         try:
-            # Start process in background so Ctrl+C doesn't kill it
+            # Start process with proper Ctrl+C handling
             process = subprocess.Popen(cmd, cwd=str(repo))
             print(f"[lab_deploy_cli] Deployment started with PID {process.pid}")
-            print("[lab_deploy_cli] Board will remain powered even if you interrupt this script.")
-            print("[lab_deploy_cli] To release board later, use: systest -k <jobid> (see 'systest -h' for options)")
+            print("[lab_deploy_cli] Press Ctrl+C to stop deployment and power off board.")
 
             # Wait for process but handle interruption gracefully
             try:
@@ -221,10 +220,13 @@ def run_deploy(args: argparse.Namespace) -> int:
                     return returncode
             except KeyboardInterrupt:
                 print("\n[lab_deploy_cli] Script interrupted by user.")
-                print(f"[lab_deploy_cli] Deployment process (PID {process.pid}) continues running.")
-                print("[lab_deploy_cli] Board will remain powered.")
-                print(f"[lab_deploy_cli] To manually stop deployment later: kill {process.pid}")
-                return 0  # Exit cleanly without affecting the background process
+                # Terminate the deployment process
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                return 0
         except Exception as e:
             print(f"[lab_deploy_cli] Error starting deployment: {e}")
             return 1

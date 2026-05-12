@@ -13,8 +13,7 @@ Farm XSDB / BOOT / ELF load is *not* here — use ``aiedbg-deploy`` (README.md):
 defaults from ``cluster-ping`` for ``--board`` (override with ``AIEDBG_COM0_HOST`` when console 2
 must differ).
 
-Spec: docs/aie-debug-framework/aiedbg-cli-spec.md  
-Farm TCP proxy (no CLI subcommand): docs/examples/farm-proxy-setup.md
+Spec: docs/aie-debug-framework/aiedbg-cli-spec.md
 """
 
 from __future__ import annotations
@@ -139,8 +138,13 @@ def main() -> int:
     root = argparse.ArgumentParser(
         prog="aiedbg",
         description="TCP client for the baremetal AIE debug server (:5555): tile list, core scan, reg/mem.",
-        epilog="Farm TCP proxy: set AIEDBG_PROXY_HOST and AIEDBG_PROXY_PORT on your laptop after starting "
-        "a forwarder on the farm (see docs/examples/farm-proxy-setup.md).",
+        epilog="""
+Examples:
+  python3 -m aiedbg --json reg read 0 3 0x32004         # Core status for tile (0,3)
+  python3 -m aiedbg --json reg read-mmio 0x20000332004  # Same register via MMIO address
+  python3 -m aiedbg --json mem read 25 5 0x0 16         # Read 16 words from tile (25,5)
+        """,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     root.add_argument(
         "--json",
@@ -156,46 +160,46 @@ def main() -> int:
 
     sub = root.add_subparsers(dest="command", required=True)
 
-    p_tl = sub.add_parser("tile", help="tile commands")
+    p_tl = sub.add_parser("tile", help="tile commands: list (get device geometry)")
     _add_host_port(p_tl)
-    p_tl.add_argument("tile_action", choices=["list"])
+    p_tl.add_argument("tile_action", choices=["list"], help="get AIE device geometry and tile types")
 
-    p_sc = sub.add_parser("scan", help="scan commands")
+    p_sc = sub.add_parser("scan", help="scan commands: cores (read 0x32004 on all AIE cores)")
     _add_host_port(p_sc)
-    p_sc.add_argument("scan_action", choices=["cores"])
+    p_sc.add_argument("scan_action", choices=["cores"], help="read core status register on all AIE tiles")
 
-    p_reg = sub.add_parser("reg", help="32-bit tile register read/write (binary protocol)")
+    p_reg = sub.add_parser("reg", help="register read/write: read, write, read-mmio, write-mmio")
     # --host/--port must appear on `reg` before the sub-action, e.g.
     #   aiedbg reg --host IP read COL ROW ADDR
     # (not after `read …` — nested argparse does not attach parent flags there.)
     _add_host_port(p_reg)
     reg_sub = p_reg.add_subparsers(dest="reg_action", required=True)
-    pr = reg_sub.add_parser("read", help="tile-relative address (see binary_protocol.h)")
-    pr.add_argument("col", type=_int0)
-    pr.add_argument("row", type=_int0)
-    pr.add_argument("addr", type=_int0)
+    pr = reg_sub.add_parser("read", help="read register via tile coordinates (col, row, tile-relative address)")
+    pr.add_argument("col", type=_int0, help="tile column (0-based)")
+    pr.add_argument("row", type=_int0, help="tile row (0-based)")
+    pr.add_argument("addr", type=_int0, help="tile-relative register offset (e.g. 0x32004 for core status)")
     prm = reg_sub.add_parser(
         "read-mmio",
-        help="full MMIO address (e.g. 0x20000332004)",
+        help="read register via full MMIO address (e.g. 0x20000332004 = tile(0,3) core status)",
     )
-    prm.add_argument("mmio_addr", type=_int0)
-    pw = reg_sub.add_parser("write", help="write 32-bit; server returns readback value")
-    pw.add_argument("col", type=_int0)
-    pw.add_argument("row", type=_int0)
-    pw.add_argument("addr", type=_int0)
-    pw.add_argument("value", type=_int0)
-    pwm = reg_sub.add_parser("write-mmio", help="write by full MMIO address")
-    pwm.add_argument("mmio_addr", type=_int0)
-    pwm.add_argument("value", type=_int0)
+    prm.add_argument("mmio_addr", type=_int0, help="64-bit MMIO address")
+    pw = reg_sub.add_parser("write", help="write 32-bit register via tile coordinates (DESTRUCTIVE)")
+    pw.add_argument("col", type=_int0, help="tile column (0-based)")
+    pw.add_argument("row", type=_int0, help="tile row (0-based)")
+    pw.add_argument("addr", type=_int0, help="tile-relative register offset")
+    pw.add_argument("value", type=_int0, help="32-bit value to write")
+    pwm = reg_sub.add_parser("write-mmio", help="write register via full MMIO address (DESTRUCTIVE)")
+    pwm.add_argument("mmio_addr", type=_int0, help="64-bit MMIO address")
+    pwm.add_argument("value", type=_int0, help="32-bit value to write")
 
-    p_mem = sub.add_parser("mem", help="read tile memory (32-bit words)")
+    p_mem = sub.add_parser("mem", help="memory read: read (tile memory ≤256 words)")
     _add_host_port(p_mem)
     mem_sub = p_mem.add_subparsers(dest="mem_action", required=True)
-    pmr = mem_sub.add_parser("read", help="up to 256 words per server limit")
-    pmr.add_argument("col", type=_int0)
-    pmr.add_argument("row", type=_int0)
-    pmr.add_argument("addr", type=_int0)
-    pmr.add_argument("nwords", type=int)
+    pmr = mem_sub.add_parser("read", help="read tile memory (up to 256 words per request)")
+    pmr.add_argument("col", type=_int0, help="tile column (0-based)")
+    pmr.add_argument("row", type=_int0, help="tile row (0-based)")
+    pmr.add_argument("addr", type=_int0, help="memory start address (word offset)")
+    pmr.add_argument("nwords", type=int, help="number of 32-bit words to read (1-256)")
 
     args = root.parse_args()
 

@@ -12,10 +12,11 @@ Contract: Must stay aligned with ``example/resnet_debug_adapter/src/binary_proto
 
 from __future__ import annotations
 
+import os
 import socket
 import struct
 from dataclasses import dataclass
-from typing import List, Tuple
+from typing import List, Tuple, Optional
 
 CMD_GET_DEVICE_INFO = 0x01
 CMD_READ_REG = 0x02
@@ -28,6 +29,26 @@ RESP_ERROR = 0xFF
 AIE_MMIO_BASE = 0x20000000000
 _COL_SHIFT = 25
 _ROW_SHIFT = 20
+
+
+def _get_timeout(default: float) -> Optional[float]:
+    """Get timeout value based on AIEDBG_NO_TIMEOUT environment variable.
+
+    If AIEDBG_NO_TIMEOUT=1 is set, returns None (infinite timeout) to prevent
+    AI agent debugging workflows from timing out and causing board disconnection.
+    Otherwise returns the default timeout value.
+
+    Args:
+        default: Default timeout in seconds
+
+    Returns:
+        Timeout value in seconds, or None for infinite timeout
+    """
+    if os.environ.get('AIEDBG_NO_TIMEOUT') == '1':
+        return None
+    return default
+
+
 _MMIO_LOW_MASK = 0xFFFFF
 
 
@@ -88,7 +109,8 @@ def parse_device_info_response(frame: bytes) -> DeviceInfo:
 
 
 def get_device_info(host: str, port: int = 5555, *, timeout: float = 10.0) -> DeviceInfo:
-    with socket.create_connection((host, port), timeout=timeout) as sock:
+    actual_timeout = _get_timeout(timeout)
+    with socket.create_connection((host, port), timeout=actual_timeout) as sock:
         sock.sendall(build_get_device_info())
         frame = recv_frame(sock)
     return parse_device_info_response(frame)
@@ -160,7 +182,8 @@ def parse_read_mem_response(frame: bytes) -> List[int]:
 
 
 def read_reg(host: str, port: int, col: int, row: int, addr: int, *, timeout: float = 10.0) -> int:
-    with socket.create_connection((host, port), timeout=timeout) as sock:
+    actual_timeout = _get_timeout(timeout)
+    with socket.create_connection((host, port), timeout=actual_timeout) as sock:
         sock.sendall(build_read_reg(col, row, addr))
         frame = recv_frame(sock)
     return parse_read_reg_response(frame)
@@ -169,7 +192,8 @@ def read_reg(host: str, port: int, col: int, row: int, addr: int, *, timeout: fl
 def write_reg(
     host: str, port: int, col: int, row: int, addr: int, value: int, *, timeout: float = 10.0
 ) -> int:
-    with socket.create_connection((host, port), timeout=timeout) as sock:
+    actual_timeout = _get_timeout(timeout)
+    with socket.create_connection((host, port), timeout=actual_timeout) as sock:
         sock.sendall(build_write_reg(col, row, addr, value))
         frame = recv_frame(sock)
     return parse_read_reg_response(frame)
@@ -178,7 +202,8 @@ def write_reg(
 def read_mem(
     host: str, port: int, col: int, row: int, addr: int, nwords: int, *, timeout: float = 30.0
 ) -> List[int]:
-    with socket.create_connection((host, port), timeout=timeout) as sock:
+    actual_timeout = _get_timeout(timeout)
+    with socket.create_connection((host, port), timeout=actual_timeout) as sock:
         sock.sendall(build_read_mem(col, row, addr, nwords))
         frame = recv_frame(sock)
     return parse_read_mem_response(frame)
@@ -205,7 +230,8 @@ def read_regs_sequence(
 ) -> List[int]:
     """One TCP connection; send READ_REG for each (col, row, addr)."""
     out: List[int] = []
-    with socket.create_connection((host, port), timeout=timeout) as sock:
+    actual_timeout = _get_timeout(timeout)
+    with socket.create_connection((host, port), timeout=actual_timeout) as sock:
         for col, row, addr in reqs:
             sock.sendall(build_read_reg(col, row, addr))
             frame = recv_frame(sock)

@@ -68,83 +68,136 @@ python3 -m aiedbg --json reg read 0 3 0x32004             # Same register via co
 
 **Key insight:** JTAG loads firmware, TCP inspects runtime state.
 
-### Network Architecture
+### Network Architecture & TCP Connection Flow
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  Developer workstation / AI Agent                                       │
-│       │                                                                 │
-│       │ AIEDBG_PROXY_HOST + AIEDBG_PROXY_PORT                          │
-│       ▼                                                                 │
-│  ┌──────────────────────────────────────────────────────────────────┐   │
-│  │  Farm host (x86) — TCP proxy (ResNet flow pattern)               │   │
-│  │                                                                  │   │
-│  │   ┌─aiedbg-tcp-forward (background)──┐  python3 -m aiedbg …       │   │
-│  │   │  listen :15555                   │                            │   │
-│  │   │  forward → board:5555            ├──(JSON output for AI)      │   │
-│  │   └──────────────────────────────────┘                           │   │
-│  │                                                                  │   │
-│  │  Enhancement: tmux session (optional for persistence)            │   │
-│  └──────────────────────────────────────────────────────────────────┘   │
-└────────────────────────────────────────────────────────────────────┼───┘
-                                                                     │
-                            TCP :5555 ─────────────────────────────────┘
-                                     ▼
+│  Your Laptop/Workstation                                                │
+│                                                                         │
+│  python3 -m aiedbg --json tile list                                     │
+│  ↓ Connects to AIEDBG_PROXY_HOST:AIEDBG_PROXY_PORT                      │
+│  ↓ (muscaria18:15555)                                                   │
+│                                                                         │
+│  ┌─────────────────────────────────────────────────────────────────┐    │
+│  │  JSON output for AI agents:                                     │    │
+│  │  {"command": "tile list", "tiles": [...]}                       │    │
+│  │  {"command": "scan cores", "cores": [...]}                      │    │
+│  └─────────────────────────────────────────────────────────────────┘    │
+└─────────────────────────────────────────────────────────────────┼───────┘
+                                                                  │
+                                 TCP connection                    │
+                                                                  ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  Versal board (VEK280) — Dual APU Setup                                 │
-│  ┌──────────────────────────────────────────────────────────────────┐   │
-│  │  Target 11: BOOT.BIN programming (initial deployment only)       │   │
-│  │  Target 6:  Customer application (your AIE app)                  │   │
-│  │  Target 7:  Debug server firmware                               │   │
-│  │             - lwIP network stack                                 │   │
-│  │             - TCP server on port 5555                           │   │
-│  │             - Binary protocol v1.2 (opcodes 0x01-0x04)         │   │
-│  │             - XAie driver for AIE register access              │   │
-│  └───────────────────────────────┬──────────────────────────────────┘   │
-│                                  │ MMIO register access                 │
-│                                  ▼                                      │
-│                         AIE array (tile grid)                          │
-│                         ┌─────────────────────┐                        │
-│                         │ Row 0: Shim tiles   │                        │
-│                         │ Row 1-2: MemTiles   │                        │
-│                         │ Row 3-10: AIE cores │                        │
-│                         └─────────────────────┘                        │
+│  Farm Host (muscaria18) - x86 Linux computer                            │
+│                                                                         │
+│  aiedbg-tcp-forward process (runs in background):                       │
+│  ┌─────────────────────────────────────────────────────────────────┐    │
+│  │  • Listens on port 15555                                        │    │
+│  │  • Accepts connection from your laptop                          │    │
+│  │  • Forwards all data to board:5555                              │    │
+│  │  • Acts as transparent TCP relay/tunnel                         │    │
+│  └─────────────────────────────────────────────────────────────────┘    │
+│                                                                         │
+│  Built from proxy/proxy.c:                                              │
+│  gcc -o ~/aiedbg-tcp-forward ~/aiedbg_proxy.c                           │
+│  ~/aiedbg-tcp-forward 15555 10.10.70.10 5555 &                          │
+└─────────────────────────────────────────────────────────────────┼───────┘
+                                                                  │
+                            TCP connection over Ethernet           │
+                            (10.10.70.10:5555)                    ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│  VEK280 Board - Versal ACAP with Dual APU Configuration                 │
+│                                                                         │
+│  ┌─ APU Core 0 (Target 6) ─┐    ┌─ APU Core 1 (Target 7) ────────────┐ │
+│  │ Customer Application     │    │ Debug Server Firmware              │ │
+│  │ (your AIE program)       │    │                                   │ │
+│  │                         │    │ • lwIP TCP/IP stack                │ │
+│  │ Runs on AIE array:       │    │ • TCP server on port 5555         │ │
+│  │ - Computes/algorithms    │    │ • Binary protocol handler         │ │
+│  │ - May have bugs/issues   │    │ • XAie driver interface           │ │
+│  └─────────────────────────┘    │ • MMIO register access to AIE     │ │
+│                                 └────────────────┼──────────────────┘ │
+│                                                  │ Direct hardware    │
+│                                                  │ register access    │
+│                                                  ▼                    │
+│  ┌─────────────────────────────────────────────────────────────────┐    │
+│  │  AIE Array (AI Engine tiles)                                   │    │
+│  │  ┌─────────────────────────────────────────────────────────┐    │    │
+│  │  │  Row 0: Shim tiles (I/O interfaces)                     │    │    │
+│  │  │  Rows 1-2: Memory tiles (data storage)                  │    │    │
+│  │  │  Rows 3-10: AIE compute cores (304 cores total)         │    │    │
+│  │  │                                                         │    │    │
+│  │  │  Each core has:                                         │    │    │
+│  │  │  - Status register 0x32004 (enable, reset, stalls)     │    │    │
+│  │  │  - Memory (up to 256 words readable)                   │    │    │
+│  │  │  - Lock registers, DMA registers                       │    │    │
+│  │  └─────────────────────────────────────────────────────────┘    │    │
+│  └─────────────────────────────────────────────────────────────────┘    │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
+**Connection Flow Summary:**
+1. **Your laptop** runs `python3 -m aiedbg --json scan cores`
+2. **aiedbg CLI** connects to `muscaria18:15555` (proxy)
+3. **Proxy** forwards request to `10.10.70.10:5555` (board)
+4. **Debug server** processes request and reads AIE registers
+5. **Response flows back** through proxy to your laptop
+6. **JSON output** shows decoded register states for analysis
+
 ---
 
-## Proxy Setup Flow (ResNet Pattern)
+## Complete Setup Process
 
-aiedbg follows the proven ResNet application proxy setup pattern:
+### What `aiedbg-setup --board vek280-4` Does
 
-### ResNet Flow vs AIE Debug Flow
+**One command automates this entire flow:**
 
-| Step | ResNet Application | AIE Debug | Purpose |
-|------|-------------------|-----------|---------|
-| **a** | Connect to board via XSDB | Resolve farm host via cluster-ping | Board discovery |
-| **b** | SSH + monitor console | SSH + monitor com0 console | Console logging |
-| **c** | SSH + build/run proxy | SSH + build/run aiedbg proxy | Network relay |
-| **d** | `device program res18server.bin` | `aiedbg-deploy --board` (→ tar 7) | Deploy application |
-| **e** | Verify network setup | Verify debug server network | Connectivity test |
+| Step | Manual Commands | What it Does |
+|------|-----------------|--------------|
+| **1. Farm Discovery** | `/proj/systest/bin/cluster-ping vek280` | Find which farm host controls vek280-4 → muscaria18 |
+| **2. Console Monitor** | `ssh muscaria18; /opt/systest/common/bin/systest-client; connect com0` | Watch board startup messages |
+| **3. Build Proxy** | `scp proxy/proxy.c muscaria18:~/aiedbg_proxy.c; gcc -o ~/aiedbg-tcp-forward ~/aiedbg_proxy.c` | Compile TCP forwarder on farm |
+| **4. Start Proxy** | `~/aiedbg-tcp-forward 15555 10.10.70.10 5555 &` | Launch background tunnel: laptop→farm→board |
+| **5. Deploy Debug Server** | `aiedbg-deploy --board vek280-4` | Upload debug firmware to board's second APU core |
+| **6. Test Connection** | `python3 -m aiedbg --json tile list` | Verify end-to-end debugging works |
 
-### Key Differences
+### Why the Proxy is Needed
 
-**ResNet**: Deploys ResNet classification app to target 1
-**AIE Debug**: Deploys debug server to target 7 (customer app on target 6)
+**Problem:** Your laptop cannot directly connect to the board
+- Board is on isolated lab network (10.10.70.x)
+- Only farm computers can reach boards via Ethernet
+- Your laptop can reach farm computers via SSH
 
-### Proxy Implementation
-
-**Baseline approach** (matches ResNet exactly):
-```bash
-gcc -o ~/aiedbg-tcp-forward ~/aiedbg_proxy.c
-~/aiedbg-tcp-forward 15555 10.10.70.10 5555 &  # Background process
+**Solution:** TCP tunnel through the farm computer
+```
+Laptop ─SSH─> Farm Host ─Ethernet─> Board
+       :15555        :15555 → :5555
 ```
 
-**Enhanced approach** (planned tmux enhancement):
+**Proxy Code:** Simple C program (`proxy/proxy.c`) that:
+- Listens on port 15555
+- Forwards all data to board:5555
+- Enables transparent debugging from your laptop
+
+### Automated vs Manual Setup
+
+**Automated (recommended):**
 ```bash
-tmux new-session -d -s aiedbgproxy
-tmux send-keys -t aiedbgproxy '~/aiedbg-tcp-forward 15555 10.10.70.10 5555' Enter
+aiedbg-setup --board vek280-4    # All steps in one command
+export AIEDBG_PROXY_HOST=muscaria18
+export AIEDBG_PROXY_PORT=15555
+python3 -m aiedbg --json scan cores
+```
+
+**Manual (for troubleshooting):**
+```bash
+# Step by step (see buildfromsrc.md for complete commands)
+FARM_HOST=$(/proj/systest/bin/cluster-ping vek280 | grep vek280-4 | awk '{print $2}')
+ssh $FARM_HOST  # Build and start proxy manually
+aiedbg-deploy --board vek280-4  # Deploy debug server
+export AIEDBG_PROXY_HOST=$FARM_HOST
+export AIEDBG_PROXY_PORT=15555
+python3 -m aiedbg --json tile list  # Test connection
 ```
 
 ---
@@ -216,14 +269,14 @@ The most useful current feature is core status analysis via register 0x32004:
 ### Option 1: Automated Setup (RECOMMENDED)
 ```bash
 # Combined proxy + debug server setup (ResNet flow a-e)
-python3 setup_proxy.py --board vek280-4
+aiedbg-setup --board vek280-4
 
 # Sets up:
 # - Farm host discovery
 # - Console monitoring
 # - Proxy build and deployment
 # - Debug server to target 7
-# - Network verification
+# - Network verification + connection test
 ```
 
 ### Option 2: Full Board Deployment (when needed)
@@ -246,12 +299,22 @@ aiedbg-deploy --board vek280-4
 
 ### Environment Configuration
 ```bash
-# Automatically set by setup_proxy.py or configure manually:
+# Automatically set by aiedbg-setup or configure manually:
 export AIEDBG_PROXY_HOST=farmhost  # e.g., muscaria18
 export AIEDBG_PROXY_PORT=15555
 export AIEDBG_NO_TIMEOUT=1
 export BOARD_TYPE=VEK280
 export BOARD_IP=10.10.70.10
+```
+
+### Connection Verification
+```bash
+# aiedbg-setup automatically tests the connection by:
+# 1. Setting AIEDBG_PROXY_HOST and AIEDBG_PROXY_PORT environment variables
+# 2. Running: python3 -m aiedbg --json tile list
+# 3. Verifying the command succeeds (return code 0)
+#
+# This tests the full chain: aiedbg → proxy → debug server → AIE hardware
 ```
 
 ### Using aiedbg Commands (after setup)

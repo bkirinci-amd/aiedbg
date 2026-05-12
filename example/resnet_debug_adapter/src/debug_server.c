@@ -1,6 +1,31 @@
-/*
- * Binary-protocol AIE debug server — TCP :5555, length-prefixed frames.
- * Shares aie_debug_handler + xaie_integration with example/aie_lwip_debug_server/.
+/**
+ * @file debug_server.c
+ * @brief AIE Debug Server Binary Protocol Implementation
+ *
+ * PURPOSE:
+ *   Implements the server-side binary protocol handler for AIE debug operations.
+ *   Processes TCP requests from Python clients (aiedbg module) and delegates to
+ *   XAie hardware abstraction layer for actual AIE register/memory access.
+ *
+ * PROTOCOL:
+ *   - TCP server listening on port 5555
+ *   - Length-prefixed binary frames (see binary_protocol.h)
+ *   - Request-response pattern with error handling
+ *   - Little-endian byte order
+ *
+ * ARCHITECTURE:
+ *   - lwIP TCP callbacks for connection and data handling
+ *   - Stateful receive buffer for frame reconstruction
+ *   - Integration with aie_debug_handler.h for hardware access
+ *   - Shared with aie_lwip_debug_server (common protocol implementation)
+ *
+ * INTEGRATION:
+ *   Called from main.c ResNet debug adapter after lwIP initialization.
+ *   Works with aiedbg Python client and standalone verification tools.
+ *
+ * DEBUGGING:
+ *   Use DEBUG_PRINT macros for output - automatically adapts to platform
+ *   (xil_printf on ARM, printf on simulation)
  */
 
 #include "aie_debug_handler.h"
@@ -28,11 +53,32 @@
 #define STREAM_BUF_SIZE 8192
 #define RESP_BUF_SIZE   4096
 
+/**
+ * @brief Read little-endian 32-bit value from byte buffer
+ *
+ * Converts 4-byte little-endian sequence to host uint32_t.
+ * Both VEK280 A72 and x86_64 hosts are little-endian, but this
+ * function ensures protocol consistency regardless of platform.
+ *
+ * @param p Pointer to 4-byte buffer containing LE data
+ * @return 32-bit value in host byte order
+ */
 static uint32_t rd_le32(const uint8_t *p)
 {
 	return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
 }
 
+/**
+ * @brief Format error response message
+ *
+ * Creates a standardized error response with human-readable message.
+ * Used when commands fail due to invalid parameters or hardware errors.
+ *
+ * @param message   Error description string (max 63 characters)
+ * @param resp_buf  Output buffer for response structure
+ * @param resp_size Size of output buffer
+ * @return Number of bytes written, or -1 if buffer too small
+ */
 static int emit_error(const char *message, uint8_t *resp_buf, size_t resp_size)
 {
 	if (resp_size < sizeof(resp_error_t))
@@ -45,6 +91,19 @@ static int emit_error(const char *message, uint8_t *resp_buf, size_t resp_size)
 	return (int)sizeof(resp_error_t);
 }
 
+/**
+ * @brief Handle CMD_GET_DEVICE_INFO request (0x01)
+ *
+ * Queries the AIE hardware geometry and returns device configuration.
+ * This is typically the first command sent by clients to determine
+ * tile enumeration and addressing scheme.
+ *
+ * @param resp_buf  Output buffer for response
+ * @param resp_size Size of output buffer
+ * @return Number of response bytes, or negative for error response
+ *
+ * Response format: resp_device_info_t with rows, cols, backend name
+ */
 static int handle_binary_get_device_info(uint8_t *resp_buf, size_t resp_size)
 {
 	uint32_t num_rows = 0, num_cols = 0;
@@ -65,6 +124,20 @@ static int handle_binary_get_device_info(uint8_t *resp_buf, size_t resp_size)
 	return (int)sizeof(resp_device_info_t);
 }
 
+/**
+ * @brief Handle CMD_READ_REG request (0x02)
+ *
+ * Reads a 32-bit register from the specified AIE tile coordinate and offset.
+ * Used for core status, configuration registers, and debug information.
+ *
+ * @param cmd       Parsed read command with col, row, addr
+ * @param resp_buf  Output buffer for response
+ * @param resp_size Size of output buffer
+ * @return Number of response bytes, or negative for error response
+ *
+ * Response format: resp_read_reg_t with register value
+ * Common addresses: 0x32004 (core status), 0x340C0 (enable events)
+ */
 static int handle_binary_read_reg(const cmd_read_reg_t *cmd, uint8_t *resp_buf, size_t resp_size)
 {
 	uint32_t value = 0;
@@ -81,6 +154,20 @@ static int handle_binary_read_reg(const cmd_read_reg_t *cmd, uint8_t *resp_buf, 
 	return (int)sizeof(resp_read_reg_t);
 }
 
+/**
+ * @brief Handle CMD_WRITE_REG request (0x03)
+ *
+ * Writes a 32-bit value to the specified AIE tile register.
+ * Returns the written value for confirmation (not a readback).
+ *
+ * @param cmd       Parsed write command with col, row, addr, value
+ * @param resp_buf  Output buffer for response
+ * @param resp_size Size of output buffer
+ * @return Number of response bytes, or negative for error response
+ *
+ * Response format: resp_read_reg_t with written value
+ * Note: Some registers may mask written bits or have side effects
+ */
 static int handle_binary_write_reg(const cmd_write_reg_t *cmd, uint8_t *resp_buf, size_t resp_size)
 {
 	if (resp_size < sizeof(resp_read_reg_t))
@@ -95,6 +182,20 @@ static int handle_binary_write_reg(const cmd_write_reg_t *cmd, uint8_t *resp_buf
 	return (int)sizeof(resp_read_reg_t);
 }
 
+/**
+ * @brief Handle CMD_READ_MEMORY request (0x04)
+ *
+ * Reads up to 256 words from tile memory space at specified address.
+ * Uses static buffer for hardware interface to avoid stack overflow.
+ *
+ * @param cmd       Parsed memory read command with col, row, addr, size
+ * @param resp_buf  Output buffer for response
+ * @param resp_size Size of output buffer
+ * @return Number of response bytes, or negative for error response
+ *
+ * Response format: resp_read_mem_t with variable-length data array
+ * Hardware limit: 256 words per request (1024 bytes data + headers)
+ */
 static int handle_binary_read_mem(const cmd_read_mem_t *cmd, uint8_t *resp_buf, size_t resp_size)
 {
 	uint32_t n = cmd->size_words;
@@ -119,6 +220,21 @@ static int handle_binary_read_mem(const cmd_read_mem_t *cmd, uint8_t *resp_buf, 
 	return (int)need;
 }
 
+/**
+ * @brief Parse and dispatch binary protocol command
+ *
+ * Main protocol handler that validates frame format and dispatches to
+ * appropriate command handler. Implements length validation and opcode
+ * routing for the binary protocol specification.
+ *
+ * @param data      Complete command frame (length + opcode + payload)
+ * @param len       Frame length in bytes
+ * @param resp_buf  Output buffer for response
+ * @param resp_size Size of output buffer
+ * @return Number of response bytes, or negative for error response
+ *
+ * Supported opcodes: 0x01-0x04 (device info, reg read/write, mem read)
+ */
 static int parse_binary_command(const uint8_t *data, size_t len, uint8_t *resp_buf, size_t resp_size)
 {
 	if (len < sizeof(cmd_header_t))
