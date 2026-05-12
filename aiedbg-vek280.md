@@ -19,18 +19,16 @@ After AIE deployment fails or hangs, use systematic hardware register analysis t
 
 Before starting investigation:
 ```bash
-# Environment setup (VEK280 example)
-export AIEDBG_PROXY_HOST=muscaria18  # Farm host from setup
-export AIEDBG_PROXY_PORT=15555
-export BOARD_TYPE=VEK280
-export BOARD_IP=10.10.70.10
-export AIE_GEN=2
-
+# One-time installation (do this once)
 cd /path/to/aiedbg
+python3 -m pip install --user .
 
-# Verify proxy connection
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json tile list
-# Must see: "Using proxy: muscaria18:15555" before JSON output
+# Verify proxy connection (replace muscaria18 with your board's farm host)
+aiedbg --target baremetal://muscaria18:15555 --json tile list
+# Must see JSON output with device geometry
+
+# For other boards, replace muscaria18 with the correct farm host:
+# aiedbg --target baremetal://otherfarmhost:15555 --json tile list
 ```
 
 ## Systematic Investigation Protocol
@@ -39,7 +37,7 @@ export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3
 
 **1A: Get device architecture**
 ```bash
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json tile list
+aiedbg --target baremetal://muscaria18:15555 --json tile list
 ```
 
 Extract and analyze:
@@ -49,7 +47,7 @@ Extract and analyze:
 
 **1B: Survey all core states**
 ```bash
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json scan cores
+aiedbg --target baremetal://muscaria18:15555 --json scan cores
 ```
 
 **Critical pattern analysis:**
@@ -63,11 +61,11 @@ export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3
 Sample representative cores across different regions:
 ```bash
 # Sample corners and center of AIE array
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json reg read 0 3 0x32004   # Top-left AIE
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json reg read 49 3 0x32004  # Top-right AIE
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json reg read 25 5 0x32004  # Center AIE
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json reg read 0 10 0x32004  # Bottom-left AIE
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json reg read 49 10 0x32004 # Bottom-right AIE
+aiedbg --target baremetal://muscaria18:15555 --json reg read 0 3 0x32004   # Top-left AIE
+aiedbg --target baremetal://muscaria18:15555 --json reg read 49 3 0x32004  # Top-right AIE
+aiedbg --target baremetal://muscaria18:15555 --json reg read 25 5 0x32004  # Center AIE
+aiedbg --target baremetal://muscaria18:15555 --json reg read 0 10 0x32004  # Bottom-left AIE
+aiedbg --target baremetal://muscaria18:15555 --json reg read 49 10 0x32004 # Bottom-right AIE
 ```
 
 **2B: Extended register investigation**
@@ -76,8 +74,8 @@ The tool currently provides generic register read capability. Additional AIE reg
 **2C: Memory state inspection**
 Check initial memory words for evidence of initialization:
 ```bash
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json mem read 0 3 0x0 8    # First 8 words
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json mem read 25 5 0x0 8   # Center tile memory
+aiedbg --target baremetal://muscaria18:15555 --json mem read 0 3 0x0 8    # First 8 words
+aiedbg --target baremetal://muscaria18:15555 --json mem read 25 5 0x0 8   # Center tile memory
 ```
 
 ### Phase 3: Pattern Recognition and Root Cause Analysis
@@ -139,7 +137,7 @@ export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3
 ```bash
 # Sample systematic pattern - check if specific columns fail
 for col in 0 5 10 15 20 25 30 35 40 45; do
-  export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json reg read $col 5 0x32004
+  aiedbg --target baremetal://muscaria18:15555 --json reg read $col 5 0x32004
 done
 ```
 
@@ -154,16 +152,16 @@ done
 **Execution state analysis:**
 ```bash
 # Check core status across array for execution indicators
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json reg read 0 3 0x32004
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json reg read 25 5 0x32004
+aiedbg --target baremetal://muscaria18:15555 --json reg read 0 3 0x32004
+aiedbg --target baremetal://muscaria18:15555 --json reg read 25 5 0x32004
 
 # Check program counter to detect infinite loops
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json reg read [stuck_col] [stuck_row] 0x340D0  # Program Counter
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json reg read [stuck_col] [stuck_row] 0x340C0  # Enable events
+aiedbg --target baremetal://muscaria18:15555 --json reg read [stuck_col] [stuck_row] 0x340D0  # Program Counter
+aiedbg --target baremetal://muscaria18:15555 --json reg read [stuck_col] [stuck_row] 0x340C0  # Enable events
 
 # Memory pattern analysis for execution evidence
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json mem read [stuck_col] [stuck_row] 0x0 16
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json mem read [stuck_col] [stuck_row] 0x10 16
+aiedbg --target baremetal://muscaria18:15555 --json mem read [stuck_col] [stuck_row] 0x0 16
+aiedbg --target baremetal://muscaria18:15555 --json mem read [stuck_col] [stuck_row] 0x10 16
 
 # Examine core status flags for execution hints
 # Use core_status.py decode to identify: Enable, Reset, Memory_Stall, Lock_Stall, etc.
@@ -192,12 +190,12 @@ After aiedbg identifies the failure pattern, systematically examine source code:
 
 ```bash
 # 1. Identify affected tile coordinates from scan
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json scan cores
+aiedbg --target baremetal://muscaria18:15555 --json scan cores
 
 # 2. Gather execution evidence for hypothesis
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json reg read [col] [row] 0x32004  # Core status
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json reg read [col] [row] 0x340D0  # Program counter
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json mem read [col] [row] 0x0 16    # Memory patterns
+aiedbg --target baremetal://muscaria18:15555 --json reg read [col] [row] 0x32004  # Core status
+aiedbg --target baremetal://muscaria18:15555 --json reg read [col] [row] 0x340D0  # Program counter
+aiedbg --target baremetal://muscaria18:15555 --json mem read [col] [row] 0x0 16    # Memory patterns
 
 # 3. Map hardware evidence to software location
 ```
@@ -223,10 +221,10 @@ export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3
 Always provide concrete verification steps:
 ```bash
 # 1. Re-run systematic scan to confirm pattern change
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json scan cores
+aiedbg --target baremetal://muscaria18:15555 --json scan cores
 
 # 2. Check specific register values that should change
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json reg read [col] [row] 0x32004
+aiedbg --target baremetal://muscaria18:15555 --json reg read [col] [row] 0x32004
 
 # 3. Validate end-to-end application behavior
 # Expected: All cores show core_status_reg: 2 (completed state)
@@ -241,7 +239,7 @@ export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3
 for row in 3 4 5 6 7 8 9 10; do
   echo "=== Row $row ==="
   for col in 0 10 20 30 40; do
-    export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json reg read $col $row 0x32004
+    aiedbg --target baremetal://muscaria18:15555 --json reg read $col $row 0x32004
   done
 done
 ```
@@ -251,8 +249,8 @@ done
 # Multiple samples over time to catch transient states
 for i in {1..5}; do
   echo "=== Sample $i ==="
-  export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json reg read 25 5 0x32004
-  export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json reg read 25 5 0x340D0  # PC
+  aiedbg --target baremetal://muscaria18:15555 --json reg read 25 5 0x32004
+  aiedbg --target baremetal://muscaria18:15555 --json reg read 25 5 0x340D0  # PC
   sleep 2
 done
 ```
@@ -260,11 +258,11 @@ done
 ### Memory Pattern Analysis
 ```bash
 # Look for memory initialization patterns that indicate execution stage
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json mem read 25 5 0x0 32    # First 32 words (max 256 per request)
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json mem read 25 5 0x100 32  # Different memory region
+aiedbg --target baremetal://muscaria18:15555 --json mem read 25 5 0x0 32    # First 32 words (max 256 per request)
+aiedbg --target baremetal://muscaria18:15555 --json mem read 25 5 0x100 32  # Different memory region
 
 # Check for non-zero patterns indicating runtime initialization
-export AIEDBG_PROXY_HOST=muscaria18 && export AIEDBG_PROXY_PORT=15555 && python3 -m aiedbg --json mem read 0 3 0x0 16     # Compare across cores
+aiedbg --target baremetal://muscaria18:15555 --json mem read 0 3 0x0 16     # Compare across cores
 ```
 
 ## Success Criteria
