@@ -1,5 +1,5 @@
 ---
-name: aie-debug-generalized
+name: aiedbg-vek280
 description: Systematic AIE debugging methodology for AI agents. Provides pattern recognition and root cause analysis for AIE applications using hardware register analysis to map back to specific code issues.
 ---
 
