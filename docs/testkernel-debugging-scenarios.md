@@ -74,35 +74,7 @@ case 2:
 - **Trigger condition**: Elements 101-128 cause memory violation
 - **Failed core state**: `core_status_reg: 524289` (Enable + Error_Halt flags)
 - **Normal cores**: `core_status_reg: 2` (Reset - completed normally)
-- **AI Challenge:** Must identify data-dependent failure and trace to discrete `// 2` marker
-
-### **Scenario 3: Buffer Overflow**
-**Tests:** Memory corruption detection, bounds checking analysis
-
-Modify `src/square.cc` case 2:
-```cpp
-case 2:
-    printf("square log\n");
-    int32_t local_buffer[WIN_SIZE];
-
-    for (unsigned i = 0; i < DATA_LENGTH / WIN_SIZE; i++) {
-        window_acquire(win);
-        window_acquire(out);
-        for (int k = 0; k < WIN_SIZE * 2; k++) {  // 2x overflow
-            // 3
-            int j = window_readincr(win);
-            local_buffer[k] = j * j;  // Writes beyond buffer bounds
-        }
-        window_release(out);
-        window_release(win);
-    }
-    break;
-```
-
-**Expected aiedbg results:**
-- **Failed core state**: `core_status_reg: 524289` (Enable + Error_Halt) or stack corruption
-- **Memory patterns**: Corruption evidence in memory inspection
-- **AI Challenge:** Must identify buffer overflow from memory violation patterns
+- **AI Challenge:** Must identify data-dependent failure
 
 ---
 
