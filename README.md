@@ -42,8 +42,8 @@ python3 -m aiedbg --json scan cores
 
 Use aiedbg for systematic AIE debugging:
 ```
-"Read aiedbg-vek280.md. The aiebarmetal teskternel application on vek280-4 seems to be stuck.
-Use aiedbg-vek280 skill to systematically debug my AIE application, analyze hardware state, and use it to determine the root cause."
+Read aiedbg-vek280.md. The aiebarmetal teskternel application on vek280-4 seems to be stuck.
+Use aiedbg-vek280 skill to systematically debug my AIE application, analyze hardware state, and use it to determine the root cause.
 ```
 
 ---

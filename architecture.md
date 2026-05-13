@@ -21,7 +21,7 @@ This document explains what **aiedbg** can do NOW versus what's planned, how the
 python3 -m aiedbg --json tile list                    # Get device geometry
 python3 -m aiedbg --json scan cores                   # Read 0x32004 on all AIE cores
 python3 -m aiedbg --json reg read COL ROW ADDR        # Read tile-relative register
-python3 -m aiedbg --json reg write COL ROW ADDR VALUE # Write tile register (destructive)
+python3 -m aiedbg --json reg write COL ROW ADDR VALUE # Write tile register
 python3 -m aiedbg --json reg read-mmio MMIO_ADDR      # Read via full 64-bit MMIO address
 python3 -m aiedbg --json reg write-mmio MMIO_ADDR VALUE # Write via full MMIO address
 python3 -m aiedbg --json mem read COL ROW ADDR SIZE   # Read tile memory (≤256 words)
@@ -85,7 +85,7 @@ python3 -m aiedbg --json reg read 0 3 0x32004             # Same register via co
 │  └─────────────────────────────────────────────────────────────────┘    │
 └─────────────────────────────────────────────────────────────────┼───────┘
                                                                   │
-                                 TCP connection                    │
+                                 TCP connection                   │
                                                                   ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
 │  Farm Host (muscaria18) - x86 Linux computer                            │
@@ -103,34 +103,34 @@ python3 -m aiedbg --json reg read 0 3 0x32004             # Same register via co
 │  ~/aiedbg-tcp-forward 15555 10.10.70.10 5555 &                          │
 └─────────────────────────────────────────────────────────────────┼───────┘
                                                                   │
-                            TCP connection over Ethernet           │
+                            TCP connection over Ethernet          │
                             (10.10.70.10:5555)                    ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
 │  VEK280 Board - Versal ACAP with Dual APU Configuration                 │
 │                                                                         │
-│  ┌─ APU Core 0 (Target 6) ─┐    ┌─ APU Core 1 (Target 7) ────────────┐ │
-│  │ Customer Application     │    │ Debug Server Firmware              │ │
-│  │ (your AIE program)       │    │                                   │ │
-│  │                         │    │ • lwIP TCP/IP stack                │ │
-│  │ Runs on AIE array:       │    │ • TCP server on port 5555         │ │
-│  │ - Computes/algorithms    │    │ • Binary protocol handler         │ │
-│  │ - May have bugs/issues   │    │ • XAie driver interface           │ │
-│  └─────────────────────────┘    │ • MMIO register access to AIE     │ │
-│                                 └────────────────┼──────────────────┘ │
-│                                                  │ Direct hardware    │
-│                                                  │ register access    │
-│                                                  ▼                    │
+│  ┌─ APU Core 0 (Target 6) ─┐    ┌─ APU Core 1 (Target 7) ───────────┐   │
+│  │ Customer Application    │    │ Debug Server Firmware             │   │
+│  │ (your AIE program)      │    │                                   │   │
+│  │                         │    │ • lwIP TCP/IP stack               │   │
+│  │ Runs on AIE array:      │    │ • TCP server on port 5555         │   │
+│  │ - Computes/algorithms   │    │ • Binary protocol handler         │   │
+│  │ - May have bugs/issues  │    │ • XAie driver interface           │   │
+│  └─────────────────────────┘    │ • MMIO register access to AIE     │   │
+│                                 └────────────────┼──────────────────┘   │
+│                                                  │ Direct hardware      │
+│                                                  │ register access      │
+│                                                  ▼                      │
 │  ┌─────────────────────────────────────────────────────────────────┐    │
-│  │  AIE Array (AI Engine tiles)                                   │    │
+│  │  AIE Array (AI Engine tiles)                                    │    │
 │  │  ┌─────────────────────────────────────────────────────────┐    │    │
 │  │  │  Row 0: Shim tiles (I/O interfaces)                     │    │    │
 │  │  │  Rows 1-2: Memory tiles (data storage)                  │    │    │
 │  │  │  Rows 3-10: AIE compute cores (304 cores total)         │    │    │
 │  │  │                                                         │    │    │
 │  │  │  Each core has:                                         │    │    │
-│  │  │  - Status register 0x32004 (enable, reset, stalls)     │    │    │
-│  │  │  - Memory (up to 256 words readable)                   │    │    │
-│  │  │  - Lock registers, DMA registers                       │    │    │
+│  │  │  - Status register 0x32004 (enable, reset, stalls)      │    │    │
+│  │  │  - Memory (up to 256 words readable)                    │    │    │
+│  │  │  - Lock registers, DMA registers                        │    │    │
 │  │  └─────────────────────────────────────────────────────────┘    │    │
 │  └─────────────────────────────────────────────────────────────────┘    │
 └─────────────────────────────────────────────────────────────────────────┘

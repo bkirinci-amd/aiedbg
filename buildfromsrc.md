@@ -24,7 +24,9 @@ cd example/resnet_debug_adapter
 Build testkernel for debugging scenarios:
 
 ```bash
-cd /path/to/aiebaremetal/example/testkernel
+cd /path/to/aiebaremetal/example
+make clean
+cd testkernel
 source ./build.sh 2 -bootgen
 cp vek280.elf ~/
 cp build/Vek280BOOT.BIN ~/
