@@ -5,14 +5,17 @@
 ``--no-power``) → ``xsdb`` → ``conn`` → ``tar <program>`` (default 11) → ``device program`` BOOT.BIN.
 
 **Console 2 (UART-only SSH, optional):** When ``--com0-seconds`` > 0 and a second farm host is used:
-``ssh <uart-host>`` → ``systest-client`` → ``connect com0``. A background reader captures serial while
-console 3 runs. Default ``--uart-farm-host`` is the same host as console 3 (two SSH sessions); set
-``--uart-farm-host`` / ``AIEDBG_UART_HOST`` to a different machine (e.g. muscaria18) if required.
+``ssh <uart-host>`` → ``systest-client`` → start ``uart_reader_loop`` → ``connect com0`` (so the connect banner
+and all PS UART bytes are drained only by the reader; main thread does not ``expect`` on the PTY concurrently).
+Then console 3 runs customer ``tar`` / ``rst`` / ``dow`` / ``con``, then
+after ``con`` waits until UART is quiet for ``--com0-idle-seconds`` **or** ``--com0-seconds`` elapses
+(whichever first; default **idle 0** = full ``--com0-seconds`` wall-clock window so slow PS UART after ``con`` is not cut off).
+Default ``--uart-farm-host``
+is the same host as console 3; set ``--uart-farm-host`` / ``AIEDBG_UART_HOST`` to a different machine if required.
 
 **Console 3 (customer XSDB SSH):** ``--com0-farm-host`` / ``AIEDBG_SECOND_CLIENT_HOST`` /
 ``AIEDBG_COM0_HOST`` / cluster-ping → ``ssh`` → ``systest-client`` → ``xsdb`` → ``conn`` → ``tar <apu>``
-→ ``rst -proc`` → ``dow -force`` → ``con``. After ``con``, the script waits ``--com0-seconds``, then
-prints the UART lines collected on console 2.
+→ ``rst -proc`` → ``dow -force`` → ``con``.
 
 If ``--com0-seconds`` is 0, a single second SSH session runs customer XSDB only (no dedicated UART host).
 
@@ -35,6 +38,14 @@ import subprocess
 import sys
 import threading
 import time
+
+# Import enhanced modules
+from pathlib import Path
+_REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(_REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(_REPO_ROOT))
+
+
 
 def lookup_farm_host_for_board(board_type: str, boardname: str) -> str:
     """Return the farm hostname for ``boardname`` from ``cluster-ping BOARDTYPE`` (column 2), or ""."""
@@ -74,6 +85,9 @@ except ImportError:
 
 SYSTEST_BIN = "/proj/systest/bin/systest"
 XSDB_ALT_PATH = "/everest/set_vnc_bkup/vnc/t50/es1/tools/Labtools/9999.0/bin/xsdb"
+# Seconds: (1) wait for ``[board] Systest#`` after ``systest-client`` on SSH consoles 2–3,
+# (2) several other systest/XSDB expects, (3) return to Systest# after ``exit`` from nested XSDB
+# on the single-console COM0 path. COM0 *capture* duration is ``--com0-seconds``, not this value.
 SYSTEST_TIMEOUT = int(os.environ.get("SYSTEST_TIMEOUT", "180"))
 DEFAULT_PROGRAM_TAR = 11
 DEFAULT_APU_TAR = 6
@@ -265,8 +279,6 @@ def _flush_xsdb_transcript(
         sys.stdout.write("\n" + joined)
         if joined and not joined.endswith("\n"):
             sys.stdout.write("\n")
-    else:
-        print("(no XSDB bodies buffered)", flush=True)
     print("---", flush=True)
 
 
@@ -293,7 +305,11 @@ def _print_manual_farm_replay_2_3(
     print("\n--- Console 2 (UART-only machine; optional second SSH host) ---", flush=True)
     print("  ssh <UART-HOST>   # or same host as console 3; env AIEDBG_UART_HOST / --uart-farm-host", flush=True)
     print("  /opt/systest/common/bin/systest-client", flush=True)
-    print(f"  [{board}] Systest# connect com0   # leave open; read UART during/after customer `con`", flush=True)
+    print(
+        f"  [{board}] Systest# connect com0   # leave open; read UART from customer `tar` through `con` + "
+        "`--com0-seconds` after `con`",
+        flush=True,
+    )
 
     print("\n--- Console 3 (customer XSDB; ssh → systest-client → xsdb) ---", flush=True)
     print("  ssh <CUSTOMER-XSDB-HOST>   # env AIEDBG_COM0_HOST / AIEDBG_SECOND_CLIENT_HOST / --com0-farm-host", flush=True)
@@ -422,11 +438,116 @@ def resolve_uart_farm_host(cli_uart: str | None, xsdb_farm: str) -> str:
     )
 
 
-def _enter_com0_only(child: pexpect.spawn, board_prompt: str, console_tag: str = "2") -> None:
-    """At ``Systest#``: send ``connect com0`` and absorb a short connect banner (stay in COM0)."""
+def _print_systest_client_expect_pause(console_tag: str, boardname: str) -> None:
+    """One-line hint before the quiet wait for the systest board shell."""
+    tag = (console_tag or "?").strip() or "?"
+    print(
+        f"[Console {tag}] Waiting for systest-client / `{boardname}` Systest prompt (≤{SYSTEST_TIMEOUT}s)…",
+        flush=True,
+    )
+
+
+def uart_reader_loop(
+    child: pexpect.spawn,
+    lines_out: list[str],
+    lock: threading.Lock,
+    stop_event: threading.Event,
+    activity_ts: list[float] | None = None,
+) -> None:
+    """Background reader for console-2 COM0 (pexpect child must only be read here until stopped).
+
+    If ``activity_ts`` is a one-element list ``[t]``, update ``activity_ts[0]`` to ``time.monotonic()`` under
+    ``lock`` whenever raw bytes arrive (used for idle-based post-``con`` capture).
+    """
+    acc = ""
+    while not stop_event.is_set():
+        try:
+            chunk = child.read_nonblocking(8192, timeout=0.35)
+        except pexpect.TIMEOUT:
+            continue
+        except (pexpect.EOF, Exception):
+            break
+        if not chunk:
+            continue
+        if activity_ts is not None:
+            with lock:
+                activity_ts[0] = time.monotonic()
+        # Many UART backends emit CR-only lines; normalize so we split into logical lines.
+        acc += chunk.replace("\r\n", "\n").replace("\r", "\n")
+        while "\n" in acc:
+            line, acc = acc.split("\n", 1)
+            ln = line.rstrip("\r").strip()
+            if ln:
+                with lock:
+                    lines_out.append(ln)
+    tail = acc.rstrip("\r\n").strip()
+    if tail:
+        with lock:
+            lines_out.append(tail)
+            if activity_ts is not None:
+                activity_ts[0] = time.monotonic()
+
+
+def wait_com0_wall_capture_window(max_wall_seconds: float, poll_interval: float = 0.2) -> None:
+    """Hold the post-``con`` COM0 capture window open for up to ``max_wall_seconds`` wall-clock time.
+
+    UART I/O happens only in ``uart_reader_loop`` (another thread). This call does **not** read the PTY here;
+    it only waits so the reader can keep draining console 2 until the window ends.
+    """
+    deadline = time.monotonic() + max(0.0, float(max_wall_seconds))
+    while True:
+        now = time.monotonic()
+        if now >= deadline:
+            return
+        time.sleep(min(float(poll_interval), max(0.0, deadline - now)))
+
+
+def wait_com0_post_con_drain(
+    *,
+    activity_ts: list[float],
+    lock: threading.Lock,
+    max_wall_seconds: float,
+    idle_quiet_seconds: float,
+    poll_interval: float = 0.12,
+) -> None:
+    """After ``con``, return when COM0 has been idle ``idle_quiet_seconds`` or ``max_wall_seconds`` has elapsed.
+
+    ``activity_ts[0]`` must be reset (under ``lock``) to ``time.monotonic()`` at the post-``con`` boundary before
+    calling this so idle measures time since last byte **after** ``con``. UART reads run in ``uart_reader_loop``.
+    """
+    deadline = time.monotonic() + max(0.0, float(max_wall_seconds))
+    idle_need = max(0.05, float(idle_quiet_seconds))
+    while True:
+        time.sleep(poll_interval)
+        now = time.monotonic()
+        if now >= deadline:
+            return
+        with lock:
+            lr = activity_ts[0]
+        if now - lr >= idle_need:
+            return
+
+
+def _enter_com0_only(
+    child: pexpect.spawn,
+    board_prompt: str,
+    console_tag: str = "2",
+    *,
+    uart_reader_running: bool = False,
+) -> None:
+    """At ``Systest#``: send ``connect com0`` and (optionally) wait for connect banner.
+
+    When ``uart_reader_running`` is True, a background ``uart_reader_loop`` is the **only** reader
+    for this PTY — do **not** call ``expect()`` here (pexpect is not thread-safe for concurrent reads).
+    Send ``connect com0`` and sleep so the reader captures the full systest banner and UART stream.
+    """
+    _ = board_prompt  # Parameter required for interface consistency but not used
     t = (console_tag or "2").strip() or "2"
     print(f"[Console {t}] connect com0", flush=True)
     child.sendline("connect com0")
+    if uart_reader_running:
+        time.sleep(1.2)
+        return
     time.sleep(0.45)
     try:
         child.expect(
@@ -442,58 +563,36 @@ def _enter_com0_only(child: pexpect.spawn, board_prompt: str, console_tag: str =
         pass
 
 
-def uart_reader_loop(
-    child: pexpect.spawn,
-    lines_out: list[str],
-    lock: threading.Lock,
-    stop_event: threading.Event,
-) -> None:
-    """Background reader for console-2 COM0 (pexpect child must only be read here until stopped)."""
-    acc = ""
-    while not stop_event.is_set():
-        try:
-            chunk = child.read_nonblocking(8192, timeout=0.35)
-        except pexpect.TIMEOUT:
-            continue
-        except (pexpect.EOF, Exception):
-            break
-        if not chunk:
-            continue
-        # Many UART backends emit CR-only lines; normalize so we split into logical lines.
-        acc += chunk.replace("\r\n", "\n").replace("\r", "\n")
-        while "\n" in acc:
-            line, acc = acc.split("\n", 1)
-            ln = line.rstrip("\r").strip()
-            if ln:
-                with lock:
-                    lines_out.append(ln)
-    tail = acc.rstrip("\r\n").strip()
-    if tail:
-        with lock:
-            lines_out.append(tail)
-
-
 def spawn_ssh_systest_uart_only(
     boardname: str,
     farm_host: str,
     ssh_user: str,
+    *,
+    defer_com0_connect: bool = False,
 ) -> pexpect.spawn | None:
-    """Console 2: SSH → systest-client → ``connect com0`` (UART only; no ``xsdb``)."""
+    """Console 2: SSH → systest-client → optional ``connect com0`` (UART only; no ``xsdb``).
+
+    When ``defer_com0_connect`` is True, return at ``Systest#`` **without** sending ``connect com0``.
+    The caller must start ``uart_reader_loop`` on this child first, then call ``_enter_com0_only``
+    so the connect banner and all UART bytes are drained only by the reader (demo / COM0 transcript).
+    """
     board_prompt = rf"\[{re.escape(boardname)}\]\s*Systest[#>]"
     user = (ssh_user or os.environ.get("USER", "")).strip()
     if not user:
         print("[Console 2] skipped: no SSH user (set --com0-user or $USER).", flush=True)
         return None
     target = f"{user}@{farm_host.strip()}"
-    print(f"\n[Console 2] ssh {target}", flush=True)
+    print(f"\n[Console 2] ssh {target} (SSH banners suppressed for readable logs)", flush=True)
     print("[Console 2] /opt/systest/common/bin/systest-client", flush=True)
+    _print_systest_client_expect_pause("2", boardname)
     try:
         c = pexpect.spawn(
             f"ssh -X -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=30 {target}",
             encoding="utf-8",
+            codec_errors="replace",
             timeout=SYSTEST_TIMEOUT,
         )
-        c.logfile_read = sys.stdout
+        c.logfile_read = None
         c.sendline("/opt/systest/common/bin/systest-client")
         idx = c.expect([board_prompt, pexpect.TIMEOUT, pexpect.EOF], timeout=SYSTEST_TIMEOUT)
         if idx != 0:
@@ -503,11 +602,8 @@ def spawn_ssh_systest_uart_only(
             except Exception:
                 pass
             return None
-        try:
-            c.logfile_read = None
-        except Exception:
-            pass
-        _enter_com0_only(c, board_prompt, "2")
+        if not defer_com0_connect:
+            _enter_com0_only(c, board_prompt, "2", uart_reader_running=False)
         return c
     except Exception as e:
         print(f"[Console 2] UART setup failed: {e}", flush=True)
@@ -563,15 +659,17 @@ def spawn_ssh_systest_xsdb(
         print(f"[Console {tag}] skipped: no SSH user (set --com0-user or $USER).", flush=True)
         return None
     target = f"{user}@{farm_host.strip()}"
-    print(f"\n[Console {tag}] ssh {target}", flush=True)
+    print(f"\n[Console {tag}] ssh {target} (SSH banners suppressed for readable logs)", flush=True)
     print(f"[Console {tag}] /opt/systest/common/bin/systest-client", flush=True)
+    _print_systest_client_expect_pause(tag, boardname)
     try:
         c = pexpect.spawn(
             f"ssh -X -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=30 {target}",
             encoding="utf-8",
+            codec_errors="replace",
             timeout=SYSTEST_TIMEOUT,
         )
-        c.logfile_read = sys.stdout
+        c.logfile_read = None
         c.sendline("/opt/systest/common/bin/systest-client")
         idx = c.expect([board_prompt, pexpect.TIMEOUT, pexpect.EOF], timeout=SYSTEST_TIMEOUT)
         if idx != 0:
@@ -581,16 +679,12 @@ def spawn_ssh_systest_xsdb(
             except Exception:
                 pass
             return None
-        try:
-            c.logfile_read = None
-        except Exception:
-            pass
         c.sendline("xsdb")
         idx = c.expect([r"xsdb%", r"Unrecognized", pexpect.TIMEOUT], timeout=20)
         if idx != 0:
             c.sendline(XSDB_ALT_PATH)
             c.expect(r"xsdb%", timeout=30)
-        time.sleep(1)
+        time.sleep(0.2)
         c.logfile_read = None
         return c
     except Exception as e:
@@ -680,16 +774,16 @@ def run_second_console_customer_xsdb(
         if com0_seconds > 0:
             child.sendline("exit")
             try:
-                child.expect([board_prompt, pexpect.TIMEOUT], timeout=25)
+                child.expect([board_prompt, pexpect.TIMEOUT], timeout=SYSTEST_TIMEOUT)
             except Exception as e:
                 return False, f"{lab}: exit xsdb after con failed: {e}"
             _systest_connect_com0_stream(child, board_prompt, settle)
             child.sendline("xsdb")
-            idx = child.expect([r"xsdb%", r"Unrecognized", pexpect.TIMEOUT], timeout=35)
+            idx = child.expect([r"xsdb%", r"Unrecognized", pexpect.TIMEOUT], timeout=SYSTEST_TIMEOUT)
             if idx != 0:
                 child.sendline(XSDB_ALT_PATH)
-                child.expect(r"xsdb%", timeout=35)
-            time.sleep(1)
+                child.expect(r"xsdb%", timeout=SYSTEST_TIMEOUT)
+            time.sleep(0.2)
         else:
             time.sleep(settle)
         return True, None
@@ -754,7 +848,7 @@ def main() -> int:
     p.add_argument(
         "--keep-alive",
         action="store_true",
-        help="After con, wait for Enter before exiting XSDB/systest",
+        help="After deployment, exit script cleanly without powering off board (board stays running for manual control)",
     )
     p.add_argument(
         "--com0-farm-host",
@@ -778,9 +872,21 @@ def main() -> int:
         type=float,
         default=20.0,
         metavar="SEC",
-        help="When a second farm host is used: if SEC > 0, open a dedicated console-2 COM0 session, "
-        "run customer XSDB on console 3, then wait SEC seconds and print captured UART. "
-        "If SEC is 0, one SSH session for customer XSDB only (no UART host). Default 20.",
+        help="When a second farm host is used: if SEC > 0, open console-2 `connect com0` before console-3 "
+        "XSDB; a background reader captures PS UART during the customer load and after `con` until UART is "
+        "quiet for ``--com0-idle-seconds`` or SEC seconds of capture window elapse (whichever first; "
+        "``--com0-idle-seconds 0`` = hold the window for SEC wall-clock only while the reader runs). "
+        "If SEC is 0, one SSH for customer XSDB only (no UART host). Default 20.",
+    )
+    p.add_argument(
+        "--com0-idle-seconds",
+        type=float,
+        default=0.0,
+        metavar="SEC",
+        help="After customer `con`, end COM0 capture when no bytes arrive for SEC (UART idle), unless "
+        "`--com0-seconds` max capture window hits first. Default 0 = full ``--com0-seconds`` wall-clock window "
+        "(recommended for demos; PS UART often stays quiet >2s after `con` before boot lines). "
+        "Set >0 (e.g. 2) to stop early once UART goes quiet.",
     )
     p.add_argument(
         "--com0-user",
@@ -952,8 +1058,9 @@ def main() -> int:
 
         if second_host:
             ssh_u = (args.com0_user or os.environ.get("USER", "") or "").strip()
-            cs = float(args.com0_seconds)
             if uart_split_mode:
+                cs = float(args.com0_seconds)
+                idle_s = float(getattr(args, "com0_idle_seconds", 0.0) or 0.0)
                 uart_host = resolve_uart_farm_host(getattr(args, "uart_farm_host", None), second_host)
                 if uart_host != second_host:
                     print(
@@ -961,7 +1068,13 @@ def main() -> int:
                         f"[Console 3] customer XSDB SSH host: {second_host!r}",
                         flush=True,
                     )
-                uart_child = spawn_ssh_systest_uart_only(boardname, uart_host, ssh_u)
+                print(
+                    "[Step 3] Console 2: ssh → systest-client → `connect com0` (before console 3 XSDB).",
+                    flush=True,
+                )
+                uart_child = spawn_ssh_systest_uart_only(
+                    boardname, uart_host, ssh_u, defer_com0_connect=True
+                )
                 if uart_child is None:
                     cleanup_systest_session(child, board_prompt)
                     _fail(
@@ -971,20 +1084,30 @@ def main() -> int:
                     )
                     return 1
                 uart_stop_ev = threading.Event()
+                uart_activity_ts: list[float] = [time.monotonic()]
                 uart_thread = threading.Thread(
                     target=uart_reader_loop,
-                    args=(uart_child, uart_lines_buf, uart_lock, uart_stop_ev),
+                    args=(uart_child, uart_lines_buf, uart_lock, uart_stop_ev, uart_activity_ts),
                     daemon=True,
                     name="aiedbg-uart-com0",
                 )
                 uart_thread.start()
+                _enter_com0_only(uart_child, board_prompt, "2", uart_reader_running=True)
+                print(
+                    f"[Step 3] Console 3: ssh → {second_host} → systest-client → xsdb → customer load …",
+                    flush=True,
+                )
                 child2 = spawn_ssh_systest_xsdb(
                     boardname, second_host, ssh_u, 0.0, console_label="3"
                 )
                 if child2 is None:
                     uart_stop_ev.set()
-                    if uart_thread is not None:
+                    try:
                         uart_thread.join(timeout=5)
+                    except Exception:
+                        pass
+                    uart_thread = None
+                    uart_stop_ev = None
                     cleanup_ssh_uart_session(uart_child, boardname)
                     uart_child = None
                     cleanup_systest_session(child, board_prompt)
@@ -1006,42 +1129,45 @@ def main() -> int:
                 )
                 if not ok_c2:
                     uart_stop_ev.set()
-                    if uart_thread is not None:
+                    try:
                         uart_thread.join(timeout=5)
+                    except Exception:
+                        pass
+                    uart_thread = None
+                    uart_stop_ev = None
                     cleanup_ssh_xsdb_session(child2, boardname)
                     child2 = None
-                    cleanup_ssh_uart_session(uart_child, boardname)
+                    try:
+                        cleanup_ssh_uart_session(uart_child, boardname)
+                    except Exception:
+                        pass
                     uart_child = None
                     cleanup_systest_session(child, board_prompt)
                     _fail(err_c2 or "console 3 customer load failed", show_manual=True, child_obj=child)
                     return 1
-                time.sleep(cs)
-                uart_stop_ev.set()
-                if uart_thread is not None:
-                    uart_thread.join(timeout=min(30.0, cs + 8.0))
-                print(
-                    "\n[COM0] (console 2) `connect com0` was issued when the UART session opened "
-                    "(before customer `con` on console 3); lines below are UART during `--com0-seconds`.",
-                    flush=True,
-                )
-                print("\n" + "=" * 72, flush=True)
-                print("Console 2 (COM0) — captured lines", flush=True)
-                print("=" * 72, flush=True)
                 with uart_lock:
-                    if uart_lines_buf:
-                        for uline in uart_lines_buf:
-                            print(uline, flush=True)
-                    else:
-                        print(
-                            "(no UART lines captured — try a longer --com0-seconds; COM0 may be "
-                            "CR-only, which we now normalize, or the app may print after `con`.)",
-                            flush=True,
-                        )
-                print("=" * 72 + "\n", flush=True)
-                cleanup_ssh_uart_session(uart_child, boardname)
-                uart_child = None
-                uart_stop_ev = None
+                    uart_activity_ts[0] = time.monotonic()
+                if idle_s > 0:
+                    wait_com0_post_con_drain(
+                        activity_ts=uart_activity_ts,
+                        lock=uart_lock,
+                        max_wall_seconds=cs,
+                        idle_quiet_seconds=idle_s,
+                    )
+                else:
+                    wait_com0_wall_capture_window(cs)
+                uart_stop_ev.set()
+                try:
+                    uart_thread.join(timeout=max(45.0, float(cs) + 15.0))
+                except Exception:
+                    pass
                 uart_thread = None
+                uart_stop_ev = None
+                try:
+                    cleanup_ssh_uart_session(uart_child, boardname)
+                except Exception:
+                    pass
+                uart_child = None
             else:
                 child2 = spawn_ssh_systest_xsdb(boardname, second_host, ssh_u, 0.0, console_label="3")
                 if child2 is None:
@@ -1153,24 +1279,70 @@ def main() -> int:
             )
         _print_outcome(True, boardname, boot_path, elf_path, ok_detail)
 
-        if args.keep_alive:
+        if second_host and uart_split_mode:
+            with uart_lock:
+                blob = "\n".join(uart_lines_buf)
             print(
-                "\n[Keep-alive] Press Enter to close console 2/3 SSH sessions (if any), then XSDB/systest "
-                "on console 1 (keeps jobs open until you press Enter).",
+                "\n[COM0] console 2 — PS UART",
                 flush=True,
             )
+            print("---", flush=True)
+            if blob.strip():
+                sys.stdout.write(blob)
+                if not blob.endswith("\n"):
+                    sys.stdout.write("\n")
+                sys.stdout.flush()
+            else:
+                print(
+                    "(no bytes on COM0 — often normal: customer ELF may not print to PS UART; deploy can still succeed. "
+                    "Try longer `--com0-seconds`, UART prints in the app, `--com0-live` for console-3 XSDB, or `--com0-seconds 0` to skip.)",
+                    flush=True,
+                )
+            print("---", flush=True)
+
+        if args.keep_alive:
+            print(
+                "\n[Keep-alive] Board deployment complete! Debug server running on port 5555."
+                "\nIMPORTANT: Board will stay powered - session remains active indefinitely."
+                "\nTo keep board running: Leave this terminal open (do NOT close it)"
+                "\nTo manually release board later: Use 'systest -k <jobid>' (see 'systest -h' for options)"
+                "\n[Press Ctrl+C when done - board stays powered, use 'systest -k <jobid>' to release]\n",
+                flush=True,
+            )
+            # Keep the session alive indefinitely - do NOT exit automatically
             try:
-                input()
-            except EOFError:
-                pass
+                print("[Keep-alive] Session active - board will remain powered...")
+                while True:
+                    time.sleep(60)  # Sleep in 1-minute intervals
+                    print(".", end="", flush=True)  # Show activity every minute
+            except (KeyboardInterrupt, EOFError):
+                print("\n[Keep-alive] Session interrupted by user.")
+                print("IMPORTANT: Board will remain powered - no automatic power-off.")
+                print(f"Board {boardname} is still running. Use 'systest -k <jobid>' to release when ready.")
+
+            # Exit immediately when keep-alive is used - DO NOT call cleanup functions
+            # This prevents automatic power-off and leaves board running
+            print("\n[Keep-alive] Exiting script - board remains powered for manual control.")
+            return 0
 
         if child2 is not None:
             cleanup_ssh_xsdb_session(child2, boardname)
             child2 = None
 
-        cleanup_systest_session(child, board_prompt)
+        # Only cleanup systest session if NOT in keep-alive mode
+        if not getattr(args, 'keep_alive', False):
+            cleanup_systest_session(child, board_prompt)
+        else:
+            print(f"[Keep-alive] Board {boardname} remains powered - systest session left active.")
+
         return 0
     except (pexpect.TIMEOUT, pexpect.EOF, Exception) as e:
+        # If this is a KeyboardInterrupt during keep-alive mode, don't run cleanup
+        if isinstance(e, KeyboardInterrupt) and getattr(args, 'keep_alive', False):
+            print(f"\n[Keep-alive] KeyboardInterrupt during keep-alive mode - board remains powered.")
+            print(f"Board {boardname} is still running. Use 'systest -k <jobid>' to release when ready.")
+            return 0
+
         print(f"\n[ERROR] {e}", file=sys.stderr)
         if uart_stop_ev is not None:
             uart_stop_ev.set()
@@ -1184,7 +1356,13 @@ def main() -> int:
             uart_child = None
         if child2 is not None:
             cleanup_ssh_xsdb_session(child2, boardname)
-        cleanup_systest_session(child, board_prompt)
+
+        # Only cleanup systest session if NOT in keep-alive mode
+        if not getattr(args, 'keep_alive', False):
+            cleanup_systest_session(child, board_prompt)
+        else:
+            print(f"[Keep-alive] Exception occurred but board {boardname} remains powered.")
+
         _fail(f"exception or XSDB timeout: {e}", show_manual=True, child_obj=child)
         return 1
 

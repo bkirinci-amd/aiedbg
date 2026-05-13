@@ -191,6 +191,9 @@ def run_deploy(args: argparse.Namespace) -> int:
             cmd.extend(["--uart-farm-host", uh])
         if args.boot_bin is not None:
             cmd.extend(["--com0-seconds", str(float(getattr(args, "com0_seconds", 20.0)))])
+            cmd.extend(
+                ["--com0-idle-seconds", str(float(getattr(args, "com0_idle_seconds", 0.0)))]
+            )
         cu = (getattr(args, "com0_user", None) or "").strip()
         if cu:
             cmd.extend(["--com0-user", cu])
@@ -201,9 +204,37 @@ def run_deploy(args: argparse.Namespace) -> int:
             cmd.append("--keep-alive")
 
     print("[lab_deploy_cli] Running:", " ".join(cmd), flush=True)
-    r = subprocess.run(cmd, cwd=str(repo))
-    if r.returncode != 0:
-        return r.returncode
+
+    # Handle Ctrl+C gracefully for --keep-alive mode
+    if getattr(args, "keep_alive", False):
+        try:
+            # Start process with proper Ctrl+C handling
+            process = subprocess.Popen(cmd, cwd=str(repo))
+            print(f"[lab_deploy_cli] Deployment started with PID {process.pid}")
+            print("[lab_deploy_cli] Press Ctrl+C to stop deployment and power off board.")
+
+            # Wait for process but handle interruption gracefully
+            try:
+                returncode = process.wait()
+                if returncode != 0:
+                    return returncode
+            except KeyboardInterrupt:
+                print("\n[lab_deploy_cli] Script interrupted by user.")
+                # Terminate the deployment process
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                return 0
+        except Exception as e:
+            print(f"[lab_deploy_cli] Error starting deployment: {e}")
+            return 1
+    else:
+        # Normal mode - interruption stops everything
+        r = subprocess.run(cmd, cwd=str(repo))
+        if r.returncode != 0:
+            return r.returncode
 
     if not args.then_cli:
         return 0
@@ -320,8 +351,8 @@ def main() -> int:
         type=float,
         default=20.0,
         metavar="SEC",
-        help="With --boot-bin: if SEC > 0, UART capture on console 2 + wait SEC s after customer `con`, "
-        "then print UART; if SEC is 0, one SSH for customer XSDB only (default %(default)s).",
+        help="With --boot-bin: if SEC > 0, console-2 COM0 after customer `tar`/`rst`/`dow`/`con` + SEC s "
+        "after `con`, print when non-empty; SEC is 0 → one SSH for customer XSDB only (default %(default)s).",
     )
     p.add_argument(
         "--com0-user",

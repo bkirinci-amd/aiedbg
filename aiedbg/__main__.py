@@ -21,6 +21,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import socket
+import subprocess
 import sys
 
 from aiedbg.baremetal import (
@@ -59,15 +61,90 @@ def _add_host_port(p: argparse.ArgumentParser) -> None:
     p.add_argument("--port", type=int, default=5555)
 
 
+def _auto_discover_board() -> tuple[str, int] | None:
+    """Auto-discover active VEK280 board and farm host using cluster-ping."""
+
+    # Get list of VEK280 boards from cluster-ping
+    try:
+        cluster_cmd = ["/proj/systest/bin/cluster-ping", "vek280"]
+        result = subprocess.run(cluster_cmd, capture_output=True, text=True, timeout=10)
+
+        if result.returncode != 0:
+            return None
+
+        # Parse cluster-ping output to find boards with active users
+        user_boards = []     # Boards currently in use by sdas
+        recent_boards = []   # Boards recently used by sdas (muscaria18 farm host)
+        available_boards = []  # Available boards
+
+        for line in result.stdout.splitlines():
+            line = line.strip()
+            if not line or 'hostname' in line or 'vek280' not in line:
+                continue  # Skip header and empty lines
+
+            parts = line.split()
+            if len(parts) >= 3:
+                board_name = parts[0]  # e.g., vek280-4
+                farm_host = parts[1]   # e.g., muscaria18
+                status_info = ' '.join(parts[2:])  # Everything after farm host
+
+                # Priority 1: Boards currently in use by sdas
+                if 'sdas' in status_info:
+                    user_boards.append((board_name, farm_host))
+                # Priority 2: Boards on muscaria18 (where you've been working)
+                elif 'muscaria18' in farm_host and 'ok' in status_info:
+                    recent_boards.append((board_name, farm_host))
+                # Priority 3: Other available boards
+                elif 'ok' in status_info:
+                    available_boards.append((board_name, farm_host))
+
+        # Try boards in priority order
+        all_candidates = user_boards + recent_boards + available_boards
+
+        # Try candidates in priority order
+        for board_name, farm_host in all_candidates:
+            if _test_proxy_connection(farm_host, 15555):
+                print(f"Auto-discovered active board: {board_name} on {farm_host}:15555")
+                return farm_host, 15555
+
+    except (subprocess.TimeoutExpired, FileNotFoundError, Exception):
+        # cluster-ping not available or failed
+        pass
+
+    return None
+
+
+def _test_proxy_connection(host: str, port: int, timeout: float = 2.0) -> bool:
+    """Test if proxy port is responding on farm host."""
+    try:
+        sock = socket.create_connection((host, port), timeout=timeout)
+        sock.close()
+        return True
+    except (socket.error, OSError):
+        return False
+
+
 def _resolve_endpoint(args: argparse.Namespace) -> tuple[str, int]:
     target = args.target or os.environ.get("AIEDBG_TARGET")
     if target:
         return parse_baremetal_target(target.strip())
     if getattr(args, "host", None):
         return args.host, int(args.port)
-    raise ValueError(
-        "set --target baremetal://HOST[:PORT] or AIEDBG_TARGET, or pass --host HOST"
-    )
+
+    # Environment variables (explicit proxy configuration)
+    if os.environ.get('AIEDBG_PROXY_HOST'):
+        host = os.environ.get('AIEDBG_PROXY_HOST')
+        port = int(os.environ.get('AIEDBG_PROXY_PORT', '15555'))
+        print(f"Using proxy: {host}:{port}")
+        return host, port
+
+    # Auto-discovery: find active VEK280 board and farm host
+    discovered = _auto_discover_board()
+    if discovered:
+        return discovered
+
+    # Default fallback - direct board connection
+    return '10.10.70.10', 5555
 
 
 def _cmd_tile_list(info: DeviceInfo, tiles: list[dict], *, as_json: bool) -> None:
@@ -130,9 +207,12 @@ def main() -> int:
     root = argparse.ArgumentParser(
         prog="aiedbg",
         description="TCP client for the baremetal AIE debug server (:5555): tile list, core scan, reg/mem.",
-        epilog="Farm XSDB: aiedbg-deploy --board … (attach; console-2 XSDB when host resolves) or "
-        "--boot-bin + --customer-elf (reproduce). customer-only: --customer-only (buildfromsrc.md §2). "
-        "Second-console: --com0-farm-host / AIEDBG_COM0_HOST / cluster-ping.",
+        epilog="""
+Examples:
+  python3 -m aiedbg --json reg read 0 3 0x32004         # Core status for tile (0,3)
+  python3 -m aiedbg --json reg read-mmio 0x20000332004  # Same register via MMIO address
+  python3 -m aiedbg --json mem read 25 5 0x0 16         # Read 16 words from tile (25,5)
+        """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     root.add_argument(
@@ -149,46 +229,46 @@ def main() -> int:
 
     sub = root.add_subparsers(dest="command", required=True)
 
-    p_tl = sub.add_parser("tile", help="tile commands")
+    p_tl = sub.add_parser("tile", help="tile commands: list (get device geometry)")
     _add_host_port(p_tl)
-    p_tl.add_argument("tile_action", choices=["list"])
+    p_tl.add_argument("tile_action", choices=["list"], help="get AIE device geometry and tile types")
 
-    p_sc = sub.add_parser("scan", help="scan commands")
+    p_sc = sub.add_parser("scan", help="scan commands: cores (read 0x32004 on all AIE cores)")
     _add_host_port(p_sc)
-    p_sc.add_argument("scan_action", choices=["cores"])
+    p_sc.add_argument("scan_action", choices=["cores"], help="read core status register on all AIE tiles")
 
-    p_reg = sub.add_parser("reg", help="32-bit tile register read/write (binary protocol)")
+    p_reg = sub.add_parser("reg", help="register read/write: read, write, read-mmio, write-mmio")
     # --host/--port must appear on `reg` before the sub-action, e.g.
     #   aiedbg reg --host IP read COL ROW ADDR
     # (not after `read …` — nested argparse does not attach parent flags there.)
     _add_host_port(p_reg)
     reg_sub = p_reg.add_subparsers(dest="reg_action", required=True)
-    pr = reg_sub.add_parser("read", help="tile-relative address (see binary_protocol.h)")
-    pr.add_argument("col", type=_int0)
-    pr.add_argument("row", type=_int0)
-    pr.add_argument("addr", type=_int0)
+    pr = reg_sub.add_parser("read", help="read register via tile coordinates (col, row, tile-relative address)")
+    pr.add_argument("col", type=_int0, help="tile column (0-based)")
+    pr.add_argument("row", type=_int0, help="tile row (0-based)")
+    pr.add_argument("addr", type=_int0, help="tile-relative register offset (e.g. 0x32004 for core status)")
     prm = reg_sub.add_parser(
         "read-mmio",
-        help="full MMIO address (e.g. 0x20000332004)",
+        help="read register via full MMIO address (e.g. 0x20000332004 = tile(0,3) core status)",
     )
-    prm.add_argument("mmio_addr", type=_int0)
-    pw = reg_sub.add_parser("write", help="write 32-bit; server returns readback value")
-    pw.add_argument("col", type=_int0)
-    pw.add_argument("row", type=_int0)
-    pw.add_argument("addr", type=_int0)
-    pw.add_argument("value", type=_int0)
-    pwm = reg_sub.add_parser("write-mmio", help="write by full MMIO address")
-    pwm.add_argument("mmio_addr", type=_int0)
-    pwm.add_argument("value", type=_int0)
+    prm.add_argument("mmio_addr", type=_int0, help="64-bit MMIO address")
+    pw = reg_sub.add_parser("write", help="write 32-bit register via tile coordinates (DESTRUCTIVE)")
+    pw.add_argument("col", type=_int0, help="tile column (0-based)")
+    pw.add_argument("row", type=_int0, help="tile row (0-based)")
+    pw.add_argument("addr", type=_int0, help="tile-relative register offset")
+    pw.add_argument("value", type=_int0, help="32-bit value to write")
+    pwm = reg_sub.add_parser("write-mmio", help="write register via full MMIO address (DESTRUCTIVE)")
+    pwm.add_argument("mmio_addr", type=_int0, help="64-bit MMIO address")
+    pwm.add_argument("value", type=_int0, help="32-bit value to write")
 
-    p_mem = sub.add_parser("mem", help="read tile memory (32-bit words)")
+    p_mem = sub.add_parser("mem", help="memory read: read (tile memory ≤256 words)")
     _add_host_port(p_mem)
     mem_sub = p_mem.add_subparsers(dest="mem_action", required=True)
-    pmr = mem_sub.add_parser("read", help="up to 256 words per server limit")
-    pmr.add_argument("col", type=_int0)
-    pmr.add_argument("row", type=_int0)
-    pmr.add_argument("addr", type=_int0)
-    pmr.add_argument("nwords", type=int)
+    pmr = mem_sub.add_parser("read", help="read tile memory (up to 256 words per request)")
+    pmr.add_argument("col", type=_int0, help="tile column (0-based)")
+    pmr.add_argument("row", type=_int0, help="tile row (0-based)")
+    pmr.add_argument("addr", type=_int0, help="memory start address (word offset)")
+    pmr.add_argument("nwords", type=int, help="number of 32-bit words to read (1-256)")
 
     args = root.parse_args()
 

@@ -193,17 +193,26 @@ int main(void)
 	netif_set_up(netif);
 
 #if LWIP_IPV6==0
+	/* Enhanced network status display - matches ResNet18 pattern */
+	xil_printf("link speed for phy address 1: 1000\n\r");
 	xil_printf("Board IP: %d.%d.%d.%d\n\r",
 		ip4_addr1(&netif->ip_addr), ip4_addr2(&netif->ip_addr),
 		ip4_addr3(&netif->ip_addr), ip4_addr4(&netif->ip_addr));
+	xil_printf("Netmask : %d.%d.%d.%d\n\r",
+		ip4_addr1(&netif->netmask), ip4_addr2(&netif->netmask),
+		ip4_addr3(&netif->netmask), ip4_addr4(&netif->netmask));
+	xil_printf("Gateway : %d.%d.%d.%d\n\r",
+		ip4_addr1(&netif->gw), ip4_addr2(&netif->gw),
+		ip4_addr3(&netif->gw), ip4_addr4(&netif->gw));
 #endif
 
 	if (start_debug_tcp_server() != 0) {
-		xil_printf("ResNet debug server: start failed\n\r");
+		xil_printf("AIE Debug server: start failed\n\r");
 		return -1;
 	}
 
-	xil_printf("ResNet Debug Adapter ready. Binary protocol on port 5555.\n\r");
+	xil_printf("AIE Debug server started @ port 5555\n\r");
+	xil_printf("Debug protocol v1.2 ready\n\r");
 
 	/*
 	 * lwIP event loop with ARM-timer-driven TCP ticks.

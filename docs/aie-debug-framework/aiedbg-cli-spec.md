@@ -1,101 +1,237 @@
-# AIEdbg CLI specification (TCP :5555)
+# aiedbg CLI Specification
 
-**Version:** 1.2 (April 2026)  
-**Source of truth:** `aiedbg/__main__.py`  
-**Wire protocol:** v1.2 opcodes — see [aiedbg-low-level-api.md](aiedbg-low-level-api.md)
+**Version:** 1.2
+**Purpose:** TCP client for AIE debug server running on baremetal Versal boards
 
-## Scope
+---
 
-This document covers only **`aiedbg`** / **`python3 -m aiedbg`** (TCP **:5555** to the debug server).
+## Overview
 
-**Farm XSDB deploy** (BOOT, customer ELF, loading the server ELF) is **not** part of this CLI. Use:
+`aiedbg` is the command-line interface for debugging AIE applications via TCP connection to a debug server running on the target board. The debug server runs on port 5555 and implements a binary protocol for hardware register and memory access.
 
-- **`aiedbg-deploy`** — **`--board`** alone: **attach-only** (default debug ELF, idle APU from `targets`, **:5555** check). **`--boot-bin`** + **`--customer-elf`**: **reproduce** (BOOT + customer; no debug ELF in that run). **`--customer-only`**: [buildfromsrc.md](../../buildfromsrc.md#22-deploy-application-to-board). Farm host for SSH checks: **`cluster-ping`** from **`--board`**. Second-console XSDB (reproduce / customer-only): **`--com0-*`** or env overrides; if unset, console 2 host defaults from the same **`cluster-ping`** row (see [README.md](../../README.md#deploy-debugger-working-testkernel-example), [architecture.md](../../architecture.md)).
+**Two-phase workflow:**
+1. **Deploy** - Use `aiedbg-deploy` to load firmware via JTAG
+2. **Debug** - Use `aiedbg` commands via TCP for register/memory inspection
 
-`aiedbg --help` prints a one-line epilog pointing at those entry points and [README.md](../../README.md).
-
-## Invocation
+## Installation and Setup
 
 ```bash
-python3 -m aiedbg [global options] COMMAND ...
+# Install aiedbg package
+python3 -m pip install --user ".[attach]"
+
+# Verify installation
+aiedbg --help
 ```
 
-Help shows the program name **`aiedbg`**. After `pip install`, the **`aiedbg`** console script is also available if `~/.local/bin` is on `PATH`.
+## Global Options
 
-## Global options
+| Option | Description |
+|--------|-------------|
+| `--help` | Show help message |
+| `--json` | Output structured JSON (recommended for AI agents) |
+| `-t`, `--target` | Connection target: `baremetal://HOST[:PORT]` |
 
-| Option | Meaning |
-|--------|---------|
-| `--help` | Help |
-| `--json` | Pretty-printed JSON on stdout (supported on all commands below; see **JSON on stdout**) |
-| `-t`, `--target` | `baremetal://HOST[:PORT]` (default port 5555) — **connection** for the whole command |
+## Connection Methods
 
-**`-t` vs `--json`:** **`--target`** selects **where** to connect; **`--json`** selects **how** output is formatted. They are independent (you can use both).
+### Proxy Connection (Recommended for AI Agents)
 
-You must set **`--target`**, or environment **`AIEDBG_TARGET`**, or **`--host`** on the command (see below — placement differs by subcommand).
-
-## JSON on stdout
-
-When **`--json`** is set, **`aiedbg`** prints **one JSON object** per invocation to stdout, **`indent=2`**, with a **`command`** field identifying the subcommand (e.g. **`"tile list"`**, **`"scan cores"`**, **`"reg read"`**, **`"reg read-mmio"`**, **`"mem read"`**). Register and MMIO results include both integers and parallel **`…_hex`** strings (e.g. **`value_hex`**, **`mmio_hex`**, **`words_hex`** for **`mem read`**). **`mem read`** also includes **`words`** as a list of integers. This is **host-side only**; the TCP wire format stays binary per **`binary_protocol.h`**.
-
-## Connection: `--host` / `--port` placement
-
-`--host` and `--port` are **not** global flags on the root parser. They are attached to specific subcommand parsers:
-
-| Command family | Valid examples |
-|----------------|----------------|
-| `tile`, `scan` | `aiedbg tile list --host IP` · `aiedbg scan cores --host IP` |
-| `reg` | **`aiedbg reg --host IP read COL ROW ADDR`** ( **`--host` before `read`** ) |
-| `mem` | **`aiedbg mem --host IP read COL ROW ADDR NWORDS`** |
-
-Putting **`--host` after** `reg read …` or `mem read …` fails with `unrecognized arguments` (nested `argparse`).
-
-**Alternative:** use **`-t baremetal://HOST[:PORT]`** once at the start, before any subcommand, e.g. `aiedbg -t baremetal://10.10.70.10 reg read 0 3 0x32004`.
-
-## Commands (hardware-verified)
-
-### `tile list`
-
+Set up persistent TCP proxy through farm host:
 ```bash
+# Environment configuration
+export AIEDBG_PROXY_HOST=muscaria18
+export AIEDBG_PROXY_PORT=15555
+export BOARD_TYPE=VEK280
+export BOARD_IP=10.10.70.10
+
+# Commands route through proxy automatically
+python3 -m aiedbg --json tile list
+```
+
+### Direct Connection
+
+Connect directly to board (when on same network):
+```bash
+# Per-command host specification
 python3 -m aiedbg tile list --host 10.10.70.10
+
+# Global target specification
 python3 -m aiedbg -t baremetal://10.10.70.10 tile list
 ```
 
-### `scan cores`
+## Currently Implemented Commands
+
+### `tile list` - Device Geometry
+
+Get AIE device architecture and tile layout:
 
 ```bash
-python3 -m aiedbg scan cores --host 10.10.70.10
-python3 -m aiedbg -t baremetal://10.10.70.10 scan cores
+# Get device information
+python3 -m aiedbg --json tile list
 ```
 
-### `reg read` / `reg write` / `reg read-mmio` / `reg write-mmio`
+**Output:** Device dimensions, tile coordinates and types (shim/mem/aie)
+
+### `scan cores` - Core Status Survey
+
+Read core status register (0x32004) from all AIE tiles:
 
 ```bash
-python3 -m aiedbg reg --host 10.10.70.10 read COL ROW ADDR
-python3 -m aiedbg reg --host 10.10.70.10 write COL ROW ADDR VALUE
-python3 -m aiedbg reg --host 10.10.70.10 read-mmio MMIO_ADDR
-python3 -m aiedbg reg --host 10.10.70.10 write-mmio MMIO_ADDR VALUE
-python3 -m aiedbg -t baremetal://10.10.70.10 reg read COL ROW ADDR
+# Survey all AIE core states
+python3 -m aiedbg --json scan cores
 ```
 
-`ADDR` is **tile-relative** (see `binary_protocol.h`). `MMIO_ADDR` is the full 64-bit-style MMIO address used by `resnet_binary_client.py --read`.
+**Output:** Core status for each AIE tile with decoded flags:
+- Enable, Reset, Memory_Stall, Lock_Stall
+- Debug_Halt, Error_Halt, Core_Done
+- ECC_Error_Stall, Stream_Stall, etc.
 
-### `mem read`
+### `reg read/write` - Register Access
 
-Reads **32-bit words** from tile memory (server enforces max **256** words per request):
+Read or write individual 32-bit registers:
 
 ```bash
-python3 -m aiedbg mem --host 10.10.70.10 read COL ROW ADDR NWORDS
-python3 -m aiedbg -t baremetal://10.10.70.10 mem read COL ROW ADDR NWORDS
+# Read tile-relative register
+python3 -m aiedbg --json reg read COL ROW OFFSET
+
+# Write tile register (use with caution)
+python3 -m aiedbg reg --host BOARD_IP write COL ROW OFFSET VALUE
+
+# Read via full MMIO address
+python3 -m aiedbg --json reg read-mmio 0x20000332004
 ```
 
-## Not in this CLI
+**Note:** `OFFSET` is tile-relative address. MMIO addresses use full 64-bit addressing.
 
-The following are **not** implemented as `aiedbg` subcommands here:
+### `mem read` - Memory Inspection
 
-- `scan locks`, `scan dma`, `scan performance`
-- High-level `AieDebugger` façade in a separate `api` module
+Read tile memory content (up to 256 words per request):
 
-## Documentation
+```bash
+# Read tile memory
+python3 -m aiedbg --json mem read COL ROW START_ADDR NUM_WORDS
+```
 
-Procedural: [README.md](../../README.md). Builds: [buildfromsrc.md](../../buildfromsrc.md). Opcode ↔ CLI table: [architecture.md](../../architecture.md). **AI agents:** [aiedbg/aiedbg_ai_agent.md](../../aiedbg/aiedbg_ai_agent.md) (package dir). Index: [README.md in this folder](README.md).
+**Output:** Memory contents as word array with hex representation
+
+## JSON Output Format
+
+All commands support `--json` flag for structured output:
+
+```json
+{
+  "command": "scan cores",
+  "cores": [
+    {
+      "col": 0,
+      "row": 3,
+      "state": "reset",
+      "core_status_reg": 2,
+      "flags": ["Reset"]
+    }
+  ]
+}
+```
+
+## VEK280 Board Configuration
+
+**Typical VEK280 geometry:**
+- 38 columns × 11 rows = 418 total tiles
+- Row 0: Shim tiles (I/O interface)
+- Rows 1-2: MemTiles (memory hierarchy)
+- Rows 3-10: AIE compute cores (304 cores)
+
+**Default network configuration:**
+- Board IP: `10.10.70.10`
+- Debug server port: `5555`
+- Proxy port: `15555`
+
+## Command Syntax Details
+
+### Host/Port Placement Rules
+
+`--host` and `--port` are subcommand-specific, not global:
+
+| Valid | Invalid |
+|-------|---------|
+| `aiedbg tile list --host IP` | `aiedbg --host IP tile list` |
+| `aiedbg reg --host IP read ...` | `aiedbg reg read ... --host IP` |
+| `aiedbg -t baremetal://IP reg read ...` | `aiedbg reg read ... -t baremetal://IP` |
+
+### Examples by Command Family
+
+**Device commands:**
+```bash
+aiedbg tile list --host 10.10.70.10
+aiedbg scan cores --host 10.10.70.10
+```
+
+**Register commands:**
+```bash
+aiedbg reg --host 10.10.70.10 read 0 3 0x32004
+aiedbg reg --host 10.10.70.10 write 0 3 0x32000 1
+```
+
+**Memory commands:**
+```bash
+aiedbg mem --host 10.10.70.10 read 0 3 0x0 16
+```
+
+## Planned Future Features
+
+**Not currently implemented:**
+
+- **Interactive REPL** - `aiedbg` shell with tile context switching
+- **Lock debugging** - `scan locks` for deadlock detection
+- **DMA analysis** - `scan dma` for transfer status
+- **Stream switch debugging** - Route configuration analysis
+- **Call stack analysis** - `bt` command with ELF symbol resolution
+- **Performance counters** - Event monitoring and analysis
+
+## Troubleshooting
+
+### Connection Issues
+
+**Proxy not responding:**
+```bash
+# Test proxy connectivity
+nc -vz $AIEDBG_PROXY_HOST 15555
+
+# Check proxy status on farm host
+ssh $USER@$AIEDBG_PROXY_HOST 'tmux capture-pane -t aiedbgproxy -p'
+```
+
+**Debug server not responding:**
+```bash
+# Test direct connection to board
+nc -vz 10.10.70.10 5555
+
+# Restart debug server if needed
+aiedbg-deploy --board vek280-4
+```
+
+### JSON Parsing
+
+**Validate JSON output:**
+```bash
+python3 -m aiedbg --json tile list | python3 -m json.tool
+```
+
+**Extract specific data:**
+```bash
+# Get number of AIE cores
+python3 -m aiedbg --json scan cores | jq '.cores | length'
+
+# Find cores in reset state
+python3 -m aiedbg --json scan cores | jq '.cores[] | select(.state == "reset")'
+```
+
+## Integration Notes
+
+**For AI agents and automation:**
+- Always use `--json` flag for machine-readable output
+- Set proxy environment variables for persistent connections
+- Use `scan cores` as primary diagnostic command
+- Parse core status flags for systematic failure analysis
+- Sample multiple tiles for spatial failure pattern recognition
+
+**Wire protocol:** Binary framing with opcodes 0x01-0x04 over TCP port 5555. JSON formatting is host-side only.
