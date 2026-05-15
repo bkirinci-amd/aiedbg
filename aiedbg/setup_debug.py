@@ -64,42 +64,64 @@ def create_verbose_ssh_session(host, description):
 
 def main():
     parser = argparse.ArgumentParser(description="AIE Debug Setup with Full Transparency")
-    parser.add_argument("--board", required=True, help="Board name (e.g., vek280-4)")
+    parser.add_argument("--board", default=None, help="Board name (e.g., vek280-4)")
+    parser.add_argument(
+        "--host",
+        default=None,
+        metavar="HOST",
+        help="SSH host running systest-client (alternative to --board). "
+             "Skips cluster-ping; board name is parsed from systest-client prompt by aiedbg-deploy. "
+             "Mutually exclusive with --board.",
+    )
     args = parser.parse_args()
 
-    board_name = args.board
+    if args.host and args.board:
+        parser.error("--host and --board are mutually exclusive.")
+    if not args.host and not args.board:
+        parser.error("one of --board or --host is required.")
 
-    print(f"\nAIE DEBUG SETUP - Board: {board_name}")
+    host_mode = bool(args.host)
+    board_name = args.board or ""
+
+    if host_mode:
+        print(f"\nAIE DEBUG SETUP - Host: {args.host}")
+    else:
+        print(f"\nAIE DEBUG SETUP - Board: {board_name}")
     print('='*50)
 
     # ===================================================================
     # STEP 1: Board Resolution
     # ===================================================================
-    print_step("Resolving Farm Host")
+    if host_mode:
+        farm_host = args.host.strip()
+        print_step("Using --host as farm host (skipping cluster-ping)")
+        print(f"Farm host: {farm_host}")
+    else:
+        print_step("Resolving Farm Host")
 
-    cluster_cmd = ["/proj/systest/bin/cluster-ping", "vek280"]
-    print(f"Looking up farm host for board '{board_name}'...")
+        cluster_cmd = ["/proj/systest/bin/cluster-ping", "vek280"]
+        print(f"Looking up farm host for board '{board_name}'...")
 
-    try:
-        result = subprocess.run(cluster_cmd, capture_output=True, text=True, timeout=60)
+        try:
+            result = subprocess.run(cluster_cmd, capture_output=True, text=True, timeout=60)
 
-        farm_host = None
-        for line in result.stdout.splitlines():
-            if line.strip().startswith(board_name):
-                parts = line.strip().split()
-                if len(parts) >= 2:
-                    farm_host = parts[1]
-                    break
+            farm_host = None
+            for line in result.stdout.splitlines():
+                if line.strip().startswith(board_name):
+                    parts = line.strip().split()
+                    if len(parts) >= 2:
+                        farm_host = parts[1]
+                        break
 
-        if not farm_host:
-            print(f"ERROR: Board {board_name} not found")
+            if not farm_host:
+                print(f"ERROR: Board {board_name} not found")
+                sys.exit(1)
+
+            print(f"Found board {board_name} on farm host: {farm_host}")
+
+        except Exception as e:
+            print(f"\n ERROR: Failed to resolve farm host: {e}")
             sys.exit(1)
-
-        print(f"Found board {board_name} on farm host: {farm_host}")
-
-    except Exception as e:
-        print(f"\n ERROR: Failed to resolve farm host: {e}")
-        sys.exit(1)
 
     # ===================================================================
     # STEP 2: Console Monitoring Setup
@@ -186,7 +208,10 @@ def main():
     env['AIEDBG_PROXY_PORT'] = '15555'
 
 
-    deploy_cmd = ["aiedbg-deploy", "--board", board_name]
+    if host_mode:
+        deploy_cmd = ["aiedbg-deploy", "--host", args.host.strip()]
+    else:
+        deploy_cmd = ["aiedbg-deploy", "--board", board_name]
     print("Deploying debug server (this may take several minutes)...")
 
     try:

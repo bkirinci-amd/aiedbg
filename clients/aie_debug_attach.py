@@ -1422,6 +1422,14 @@ Examples:
     board_group = parser.add_argument_group('Board Connection')
     board_group.add_argument('--board', default=os.environ.get("BOARDNAME", ""),
                             help='Board name (e.g. vek280-4). Auto-discovers if omitted.')
+    board_group.add_argument(
+        '--host',
+        default=None,
+        metavar='HOST',
+        help='SSH host running systest-client (alternative to --board). Console 1 connects via '
+             'ssh HOST then runs systest-client; board name is parsed from the Systest prompt. '
+             'Mutually exclusive with --board.',
+    )
     board_group.add_argument('--board-type', default="vek280",
                             help='Board type for cluster-ping (default: %(default)s)')
     board_group.add_argument('--device-rev', default="",
@@ -1569,6 +1577,9 @@ Examples:
 
 def validate_cli_args(args):
     """Validate CLI argument combinations with helpful error messages"""
+
+    if getattr(args, "host", None) and args.board:
+        raise ValueError("--host and --board are mutually exclusive.")
 
     if not args.check_only and not args.elf and not (args.boot_bin and args.customer_elf):
         raise ValueError(
@@ -1890,7 +1901,12 @@ def main():
         sys.exit(0 if ok else 1)
 
     # ── Discovery ────────────────────────────────────────────────────
-    if not boardname:
+    host_mode = bool(getattr(args, "host", None))
+    if host_mode:
+        # --host: farm host is the host itself; boardname resolved later from systest-client prompt
+        farm_host = args.host.strip()
+        boardname = ""  # will be parsed from systest-client prompt
+    elif not boardname:
         result = discover_board(args.board_type, args.device_rev)
         if result is None:
             print("Error: no board available. Specify --board BOARDNAME.")
@@ -1960,7 +1976,7 @@ def main():
 
     print(f"\n{'=' * 60}")
     print(banner_title)
-    print(f"  Board    : {boardname}")
+    print(f"  Board    : {boardname or '(will be parsed from systest-client prompt)'}")
     if boot_bin_path:
         print(f"  BOOT.BIN : {args.boot_bin}  (dow path: {boot_bin_path})")
         print(f"  Cust ELF : {args.customer_elf}  (dow path: {customer_elf_path})")
@@ -1969,7 +1985,9 @@ def main():
     _core_disp = "auto (#1 first, then other idle A72)" if args.apu_core is None else str(args.apu_core)
     print(f"  APU mode : {args.apu_mode} (core {_core_disp})"
           + (f" (tar {args.apu_tar})" if args.apu_tar is not None else ""))
-    if farm_host:
+    if host_mode:
+        print(f"  Host     : {args.host.strip()} (--host mode; farm host = host)")
+    elif farm_host:
         print(f"  Farm host: {farm_host}")
     if args.keep_alive:
         print("  Keep-alive: on (script will wait for Enter before exiting systest)")
@@ -1977,7 +1995,8 @@ def main():
 
     # ── Step 1: attach-only + --elf → MUST be farm SSH → systest-client → xsdb (manual lab order).
     # Reproduce (--boot-bin) still uses local /proj/systest/bin/systest on this host (power + BOOT path).
-    board_prompt = rf'\[{re.escape(boardname)}\]\s*Systest[#>]'
+    # --host mode: SSH to host → systest-client → parse board name from prompt.
+    board_prompt = rf'\[{re.escape(boardname)}\]\s*Systest[#>]' if boardname else ''
     farm_ssh_primary_session = False
     com0_ssh_user = (
         (getattr(args, "com0_user", None) or "").strip()
@@ -1992,8 +2011,61 @@ def main():
         "on",
     )
 
+    if host_mode:
+        # --host mode: SSH to host, run systest-client, parse board name from prompt
+        ssh_user = (
+            (getattr(args, "com0_user", None) or "").strip()
+            or os.environ.get("USER", "")
+            or ""
+        )
+        ssh_target = f"{ssh_user}@{args.host.strip()}" if ssh_user else args.host.strip()
+        print(f"\n[Step 1] ssh {ssh_target} → systest-client (--host mode)", flush=True)
+        child = pexpect.spawn(
+            f"ssh -X -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=30 {ssh_target}",
+            encoding="utf-8",
+            codec_errors="replace",
+            timeout=SYSTEST_TIMEOUT,
+        )
+        child.logfile_read = sys.stdout
+        child.sendline("/opt/systest/common/bin/systest-client")
+        # Phase 1: match any Systest prompt to discover the board name
+        generic_prompt = r'\[([^\]]+)\]\s*Systest[#>]'
+        _systest_fail = r'(Systest server exiting|exception during initialization|ERROR: Systest)'
+        try:
+            idx = child.expect(
+                [generic_prompt, _systest_fail, pexpect.EOF],
+                timeout=SYSTEST_TIMEOUT,
+            )
+        except pexpect.TIMEOUT:
+            print("\n[ERROR] Timeout waiting for systest-client prompt (--host mode).", flush=True)
+            try:
+                child.close()
+            except Exception:
+                pass
+            sys.exit(1)
+        if idx != 0:
+            print("\n[ERROR] systest-client did not reach board prompt (--host mode).", flush=True)
+            try:
+                child.close()
+            except Exception:
+                pass
+            sys.exit(1)
+        # Phase 2: extract board name from matched prompt
+        boardname = child.match.group(1).strip()
+        board_prompt = rf'\[{re.escape(boardname)}\]\s*Systest[#>]'
+        print(f"[Step 1] Parsed board name from systest-client prompt: {boardname}", flush=True)
+        # Enter xsdb
+        child.logfile_read = None
+        child.sendline("xsdb")
+        idx = child.expect([r'xsdb%', r'Unrecognized', pexpect.TIMEOUT], timeout=20)
+        if idx != 0:
+            child.sendline("/everest/set_vnc_bkup/vnc/t50/es1/tools/Labtools/9999.0/bin/xsdb")
+            child.expect(r'xsdb%', timeout=30)
+        time.sleep(0.2)
+        child.logfile_read = None
+        farm_ssh_primary_session = True
 
-    if boot_bin_path:
+    elif boot_bin_path:
         print("[Step 1] Connecting to systest...")
 
         child = pexpect.spawn(f"{SYSTEST_BIN} {boardname}",
@@ -2168,7 +2240,11 @@ def main():
         # Use customer target (tar 6)
         ct = int(os.environ.get("AIEDBG_XSDB_CUSTOMER_TAR", "6") or 6)
 
-        second_host, farm_for_console2 = resolve_console2_farm_host(args, boardname)
+        if host_mode:
+            second_host = args.host.strip()
+            farm_for_console2 = second_host
+        else:
+            second_host, farm_for_console2 = resolve_console2_farm_host(args, boardname)
         if (
             second_host
             and farm_for_console2

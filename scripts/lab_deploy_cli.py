@@ -122,9 +122,14 @@ def run_deploy(args: argparse.Namespace) -> int:
     if not hasattr(args, "board_type") or not str(getattr(args, "board_type", "")).strip():
         args.board_type = "vek280"
 
-    if not args.check_only and not args.board.strip():
+    host_mode = bool(getattr(args, "host", None))
+    if host_mode and args.board.strip():
+        print("lab_deploy_cli: --host and --board are mutually exclusive.", file=sys.stderr)
+        return 2
+
+    if not args.check_only and not args.board.strip() and not host_mode:
         print(
-            "lab_deploy_cli: --board is required unless using --check-only.",
+            "lab_deploy_cli: --board or --host is required unless using --check-only.",
             file=sys.stderr,
         )
         return 2
@@ -148,7 +153,10 @@ def run_deploy(args: argparse.Namespace) -> int:
         return 2
 
     farm_host = (args.farm_host or "").strip()
-    if not farm_host and args.board.strip():
+    if host_mode and not farm_host:
+        farm_host = args.host.strip()
+        print(f"[lab_deploy_cli] Using --host as farm host: {farm_host}", flush=True)
+    elif not farm_host and args.board.strip():
         farm_host = _lookup_farm_host(repo, args.board.strip(), args.board_type)
         if farm_host:
             print(f"[lab_deploy_cli] Resolved farm host from board: {farm_host}", flush=True)
@@ -164,7 +172,10 @@ def run_deploy(args: argparse.Namespace) -> int:
             cmd.extend(["--board", args.board.strip()])
         cmd.extend(["--board-ip", args.board_ip])
     else:
-        cmd.extend(["--board", args.board.strip()])
+        if host_mode:
+            cmd.extend(["--host", args.host.strip()])
+        else:
+            cmd.extend(["--board", args.board.strip()])
         if args.boot_bin is not None:
             cmd.extend(
                 [
@@ -285,6 +296,14 @@ def main() -> int:
         "--board",
         default="",
         help="Systest board name (e.g. vek280-4). Used to resolve farm host for SSH checks when not passed explicitly.",
+    )
+    p.add_argument(
+        "--host",
+        default=None,
+        metavar="HOST",
+        help="SSH host running systest-client (alternative to --board). Console 1 connects via "
+             "ssh HOST then runs systest-client; board name is parsed from the Systest prompt. "
+             "Mutually exclusive with --board.",
     )
     p.add_argument(
         "--elf",

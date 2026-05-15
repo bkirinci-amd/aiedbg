@@ -53,6 +53,7 @@ def _run_customer_lab(
     com0_idle_seconds: float = 0.0,
     com0_user: str | None = None,
     com0_live: bool = False,
+    host: str | None = None,
 ) -> int:
     script = repo / "scripts" / "deploy_customer_lab.py"
     if not script.is_file():
@@ -68,8 +69,12 @@ def _run_customer_lab(
     try:
         argv = [
             "deploy_customer_lab.py",
-            "--board",
-            board,
+        ]
+        if host:
+            argv.extend(["--host", host.strip()])
+        else:
+            argv.extend(["--board", board])
+        argv.extend([
             "--board-type",
             (board_type or "vek280").strip(),
             "--boot-bin",
@@ -80,7 +85,7 @@ def _run_customer_lab(
             str(com0_seconds),
             "--com0-idle-seconds",
             str(com0_idle_seconds),
-        ]
+        ])
         if com0_farm_host:
             argv.extend(["--com0-farm-host", com0_farm_host.strip()])
         if uart_farm_host:
@@ -114,7 +119,15 @@ Typical VEK280 flows:
     )
     # Essential options (commonly used)
     essential = p.add_argument_group('Essential Options')
-    essential.add_argument("--board", required=True, help="Systest name (e.g. vek280-4)")
+    essential.add_argument("--board", default=None, help="Systest name (e.g. vek280-4)")
+    essential.add_argument(
+        "--host",
+        default=None,
+        metavar="HOST",
+        help="SSH host running systest-client (alternative to --board). Console 1 connects via "
+             "ssh HOST then runs systest-client; board name is parsed from the Systest prompt. "
+             "Mutually exclusive with --board.",
+    )
     essential.add_argument(
         "--boot-bin",
         type=Path,
@@ -207,12 +220,17 @@ Typical VEK280 flows:
     )
     args = p.parse_args()
 
+    if args.host and args.board:
+        p.error("--host and --board are mutually exclusive.")
+    if not args.host and not args.board:
+        p.error("one of --board or --host is required.")
+
     if args.customer_only:
         if args.boot_bin is None or args.customer_elf is None:
             p.error("--customer-only requires --boot-bin and --customer-elf")
         return _run_customer_lab(
             repo,
-            args.board.strip(),
+            (args.board or "").strip(),
             args.boot_bin,
             args.customer_elf,
             board_type=args.board_type,
@@ -222,6 +240,7 @@ Typical VEK280 flows:
             com0_idle_seconds=getattr(args, "com0_idle_seconds", 0.0),
             com0_user=args.com0_user,
             com0_live=args.com0_live,
+            host=args.host,
         )
 
     spec = importlib.util.spec_from_file_location("lab_deploy_cli", lab_script)
@@ -240,7 +259,8 @@ Typical VEK280 flows:
 
     ns = argparse.Namespace(
         farm_host=args.farm_host or "",
-        board=args.board.strip(),
+        board=(args.board or "").strip(),
+        host=args.host,
         elf=args.elf,
         board_ip=board_ip,
         then_cli=args.then_cli,
