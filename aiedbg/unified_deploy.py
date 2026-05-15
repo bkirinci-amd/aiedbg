@@ -109,12 +109,13 @@ def main() -> int:
 
     p = argparse.ArgumentParser(
         prog="aiedbg-deploy",
-        description="VEK280 farm deploy: SSH/XSDB from --board (and optional BOOT + customer).",
+        description="Board deployment: BOOT.BIN + customer ELF, or debug server only.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
-Typical VEK280 flows:
+Common workflows:
   aiedbg-deploy --board vek280-4 --boot-bin ~/Vek280BOOT.BIN --customer-elf ~/vek280.elf --com0-seconds 30 --keep-alive
-  aiedbg-deploy --board vek280-4
+
+Note: For complete debug setup including proxy, use 'aiedbg-setup --board vek280-4' instead.
         """,
     )
     # Essential options (commonly used)
@@ -152,72 +153,20 @@ Typical VEK280 flows:
         action="store_true",
         help="Wait for Enter before exit (keeps reservation)",
     )
-    # Advanced options (rarely used)
-    advanced = p.add_argument_group('Advanced Options')
-    advanced.add_argument(
-        "--customer-only",
-        action="store_true",
-        help="BOOT + customer path only (needs --boot-bin and --customer-elf)",
-    )
-    advanced.add_argument(
-        "--farm-host",
-        default=None,
-        metavar="HOST",
-        help="Farm SSH host (default: from --board lookup)",
-    )
-    advanced.add_argument(
-        "--board-type",
-        default="vek280",
-        help="Lookup key for farm resolution (default %(default)s)",
-    )
-    advanced.add_argument(
-        "--board-ip",
-        default=None,
-        help="Board IP for :5555 checks (default 10.10.70.10 or AIEDBG_BOARD_IP)",
-    )
-    advanced.add_argument("--elf", type=Path, default=None, help="Debug server ELF path")
-    advanced.add_argument(
-        "--then-cli",
-        action="store_true",
-        help="After attach, SSH to farm and run python3 -m aiedbg",
-    )
-    advanced.add_argument("--aiedbg-args", default=None, metavar="STR", help="Extra args for --then-cli")
-    advanced.add_argument(
-        "--ssh-user",
-        default=None,
-        metavar="USER",
-        help="SSH user (default $USER)",
-    )
-    advanced.add_argument(
-        "--com0-farm-host",
-        default=None,
-        metavar="HOST",
-        help="Farm host for console-3 XSDB (default from board; env AIEDBG_COM0_HOST)",
-    )
-    advanced.add_argument(
-        "--uart-farm-host",
-        default=None,
-        metavar="HOST",
-        help="Farm host for UART SSH (default: com0 host; env AIEDBG_UART_HOST)",
-    )
-    advanced.add_argument(
-        "--com0-idle-seconds",
-        type=float,
-        default=0.0,
-        metavar="SEC",
-        help="End COM0 early after SEC idle (0 = full --com0-seconds window; default 0)",
-    )
-    advanced.add_argument(
-        "--com0-user",
-        default=None,
-        metavar="USER",
-        help="SSH user for COM0/UART hosts (default $USER)",
-    )
-    advanced.add_argument(
-        "--com0-live",
-        action="store_true",
-        help="Stream console-3 XSDB to stdout during customer load",
-    )
+    # Keep essential advanced options for functionality but don't show in help
+    p.add_argument("--customer-only", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--farm-host", default=None, help=argparse.SUPPRESS)
+    p.add_argument("--board-type", default="vek280", help=argparse.SUPPRESS)
+    p.add_argument("--board-ip", default=None, help=argparse.SUPPRESS)
+    p.add_argument("--elf", type=Path, default=None, help=argparse.SUPPRESS)
+    p.add_argument("--then-cli", action="store_true", help=argparse.SUPPRESS)
+    p.add_argument("--aiedbg-args", default=None, help=argparse.SUPPRESS)
+    p.add_argument("--ssh-user", default=None, help=argparse.SUPPRESS)
+    p.add_argument("--com0-farm-host", default=None, help=argparse.SUPPRESS)
+    p.add_argument("--uart-farm-host", default=None, help=argparse.SUPPRESS)
+    p.add_argument("--com0-idle-seconds", type=float, default=0.0, help=argparse.SUPPRESS)
+    p.add_argument("--com0-user", default=None, help=argparse.SUPPRESS)
+    p.add_argument("--com0-live", action="store_true", help=argparse.SUPPRESS)
     args = p.parse_args()
 
     if args.host and args.board:

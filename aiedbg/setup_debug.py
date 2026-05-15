@@ -63,7 +63,7 @@ def create_verbose_ssh_session(host, description):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="AIE Debug Setup with Full Transparency")
+    parser = argparse.ArgumentParser(description="Debug setup: proxy + debug server + network verification")
     parser.add_argument("--board", default=None, help="Board name (e.g., vek280-4)")
     parser.add_argument(
         "--host",

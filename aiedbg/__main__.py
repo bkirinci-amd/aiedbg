@@ -206,12 +206,28 @@ def _cmd_scan_cores(
 def main() -> int:
     root = argparse.ArgumentParser(
         prog="aiedbg",
-        description="TCP client for the baremetal AIE debug server (:5555): tile list, core scan, reg/mem.",
+        description="AIE hardware debugging via TCP connection to debug server on target board.",
         epilog="""
+Available Commands:
+  tile list                              Get AIE device geometry and tile layout
+  scan cores                             Survey core status on all AIE tiles (reads 0x32004)
+  reg read COL ROW OFFSET                Read register via tile coordinates
+  reg write COL ROW OFFSET VALUE         Write register via tile coordinates
+  reg read-mmio MMIO_ADDR                Read register via full MMIO address
+  reg write-mmio MMIO_ADDR VALUE         Write register via full MMIO address
+  mem read COL ROW ADDR NWORDS           Read tile memory (up to 256 words)
+
 Examples:
-  python3 -m aiedbg --json reg read 0 3 0x32004         # Core status for tile (0,3)
-  python3 -m aiedbg --json reg read-mmio 0x20000332004  # Same register via MMIO address
-  python3 -m aiedbg --json mem read 25 5 0x0 16         # Read 16 words from tile (25,5)
+  python3 -m aiedbg --json tile list                    # Get device geometry (38x11 tiles on VEK280)
+  python3 -m aiedbg --json scan cores                   # Survey all AIE core states (304 cores)
+  python3 -m aiedbg --json reg read 0 3 0x32004         # Read core status register
+  python3 -m aiedbg --json reg read-mmio 0x20000332004  # Read via full MMIO address
+  python3 -m aiedbg reg write 0 3 0x32000 1             # Write to core control register
+  python3 -m aiedbg --json mem read 0 3 0x0 16          # Read 16 words from tile memory
+
+Connection:
+  Use --host IP or -t baremetal://IP for direct connection
+  Set AIEDBG_PROXY_HOST/AIEDBG_PROXY_PORT environment variables for proxy connection
         """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -229,39 +245,39 @@ Examples:
 
     sub = root.add_subparsers(dest="command", required=True)
 
-    p_tl = sub.add_parser("tile", help="tile commands: list (get device geometry)")
+    p_tl = sub.add_parser("tile", help="Device geometry: 'list' shows AIE device layout (38x11 on VEK280)")
     _add_host_port(p_tl)
     p_tl.add_argument("tile_action", choices=["list"], help="get AIE device geometry and tile types")
 
-    p_sc = sub.add_parser("scan", help="scan commands: cores (read 0x32004 on all AIE cores)")
+    p_sc = sub.add_parser("scan", help="Hardware survey: 'cores' reads status register (0x32004) from all AIE tiles")
     _add_host_port(p_sc)
     p_sc.add_argument("scan_action", choices=["cores"], help="read core status register on all AIE tiles")
 
-    p_reg = sub.add_parser("reg", help="register read/write: read, write, read-mmio, write-mmio")
+    p_reg = sub.add_parser("reg", help="Register access: read/write/read-mmio/write-mmio (32-bit operations)")
     # --host/--port must appear on `reg` before the sub-action, e.g.
     #   aiedbg reg --host IP read COL ROW ADDR
     # (not after `read …` — nested argparse does not attach parent flags there.)
     _add_host_port(p_reg)
     reg_sub = p_reg.add_subparsers(dest="reg_action", required=True)
-    pr = reg_sub.add_parser("read", help="read register via tile coordinates (col, row, tile-relative address)")
+    pr = reg_sub.add_parser("read", help="read register via tile coordinates")
     pr.add_argument("col", type=_int0, help="tile column (0-based)")
     pr.add_argument("row", type=_int0, help="tile row (0-based)")
     pr.add_argument("addr", type=_int0, help="tile-relative register offset (e.g. 0x32004 for core status)")
     prm = reg_sub.add_parser(
         "read-mmio",
-        help="read register via full MMIO address (e.g. 0x20000332004 = tile(0,3) core status)",
+        help="read register via full 64-bit MMIO address",
     )
     prm.add_argument("mmio_addr", type=_int0, help="64-bit MMIO address")
-    pw = reg_sub.add_parser("write", help="write 32-bit register via tile coordinates (DESTRUCTIVE)")
+    pw = reg_sub.add_parser("write", help="write 32-bit register via tile coordinates")
     pw.add_argument("col", type=_int0, help="tile column (0-based)")
     pw.add_argument("row", type=_int0, help="tile row (0-based)")
     pw.add_argument("addr", type=_int0, help="tile-relative register offset")
     pw.add_argument("value", type=_int0, help="32-bit value to write")
-    pwm = reg_sub.add_parser("write-mmio", help="write register via full MMIO address (DESTRUCTIVE)")
+    pwm = reg_sub.add_parser("write-mmio", help="write register via full 64-bit MMIO address")
     pwm.add_argument("mmio_addr", type=_int0, help="64-bit MMIO address")
     pwm.add_argument("value", type=_int0, help="32-bit value to write")
 
-    p_mem = sub.add_parser("mem", help="memory read: read (tile memory ≤256 words)")
+    p_mem = sub.add_parser("mem", help="Memory access: 'read' for tile memory inspection (up to 256 words)")
     _add_host_port(p_mem)
     mem_sub = p_mem.add_subparsers(dest="mem_action", required=True)
     pmr = mem_sub.add_parser("read", help="read tile memory (up to 256 words per request)")
