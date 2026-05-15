@@ -810,7 +810,15 @@ def main() -> int:
     p = argparse.ArgumentParser(
         description="Systest/XSDB: program boot .BIN + load customer ELF only (no debug server).",
     )
-    p.add_argument("--board", required=True, help="Systest board name (e.g. vek280-4)")
+    p.add_argument("--board", default=None, help="Systest board name (e.g. vek280-4)")
+    p.add_argument(
+        "--host",
+        default=None,
+        metavar="HOST",
+        help="SSH host running systest-client (alternative to --board). Console 1 connects via "
+             "ssh HOST then runs systest-client; board name is parsed from the Systest prompt. "
+             "Mutually exclusive with --board.",
+    )
     p.add_argument(
         "--board-type",
         default=os.environ.get("BOARDTYPE", "vek280"),
@@ -901,8 +909,18 @@ def main() -> int:
     )
     args = p.parse_args()
 
-    boardname = args.board.strip()
-    farm_from_ping = lookup_farm_host_for_board(args.board_type, boardname)
+    if args.host and args.board:
+        p.error("--host and --board are mutually exclusive.")
+    if not args.host and not args.board:
+        p.error("one of --board or --host is required.")
+
+    host_mode = bool(args.host)
+    if host_mode:
+        boardname = ""  # will be parsed from systest-client prompt
+        farm_from_ping = args.host.strip()
+    else:
+        boardname = args.board.strip()
+        farm_from_ping = lookup_farm_host_for_board(args.board_type, boardname)
     boot_local = os.path.abspath(os.path.expanduser(args.boot_bin))
     elf_local = os.path.abspath(os.path.expanduser(args.customer_elf))
     if not os.path.isfile(boot_local):
@@ -953,30 +971,70 @@ def main() -> int:
             show_manual_xsdb_recovery=show_manual,
         )
 
-    board_prompt = rf"\[{re.escape(boardname)}\]\s*Systest[#>]"
-    print(f"[Step 1] Connecting to systest {boardname}...")
-    child = pexpect.spawn(f"{SYSTEST_BIN} {boardname}", encoding="utf-8", timeout=SYSTEST_TIMEOUT)
-    child.logfile_read = sys.stdout
-    fail_re = r"(Systest server exiting|exception during initialization|ERROR: Systest)"
-    try:
-        idx = child.expect(
-            [board_prompt, fail_re, r"<<Job has been requeued", pexpect.EOF],
+    if host_mode:
+        # --host mode: SSH to host, run systest-client, parse board name from prompt
+        ssh_user = (args.com0_user or os.environ.get("USER", "") or "").strip()
+        ssh_target = f"{ssh_user}@{args.host.strip()}" if ssh_user else args.host.strip()
+        print(f"[Step 1] ssh {ssh_target} → systest-client (--host mode)")
+        child = pexpect.spawn(
+            f"ssh -X -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=30 {ssh_target}",
+            encoding="utf-8",
+            codec_errors="replace",
             timeout=SYSTEST_TIMEOUT,
         )
-    except pexpect.TIMEOUT:
-        print("\n[ERROR] Timeout waiting for systest prompt.", file=sys.stderr)
-        cleanup_systest_session(child, board_prompt)
-        _fail(
-            "timeout waiting for systest board prompt",
-            show_manual=True,
-            child_obj=child,
-        )
-        return 1
-    if idx != 0:
-        print("\n[ERROR] systest failed before board prompt.", file=sys.stderr)
-        cleanup_systest_session(child, board_prompt)
-        _fail("systest failed before board prompt", show_manual=True, child_obj=child)
-        return 1
+        child.logfile_read = sys.stdout
+        child.sendline("/opt/systest/common/bin/systest-client")
+        generic_prompt = r'\[([^\]]+)\]\s*Systest[#>]'
+        fail_re = r"(Systest server exiting|exception during initialization|ERROR: Systest)"
+        try:
+            idx = child.expect(
+                [generic_prompt, fail_re, pexpect.EOF],
+                timeout=SYSTEST_TIMEOUT,
+            )
+        except pexpect.TIMEOUT:
+            print("\n[ERROR] Timeout waiting for systest-client prompt (--host mode).", file=sys.stderr)
+            try:
+                child.close()
+            except Exception:
+                pass
+            _fail("timeout waiting for systest-client board prompt (--host mode)", show_manual=True)
+            return 1
+        if idx != 0:
+            print("\n[ERROR] systest-client did not reach board prompt (--host mode).", file=sys.stderr)
+            try:
+                child.close()
+            except Exception:
+                pass
+            _fail("systest-client failed before board prompt (--host mode)", show_manual=True)
+            return 1
+        boardname = child.match.group(1).strip()
+        board_prompt = rf"\[{re.escape(boardname)}\]\s*Systest[#>]"
+        print(f"[Step 1] Parsed board name from systest-client prompt: {boardname}", flush=True)
+    else:
+        board_prompt = rf"\[{re.escape(boardname)}\]\s*Systest[#>]"
+        print(f"[Step 1] Connecting to systest {boardname}...")
+        child = pexpect.spawn(f"{SYSTEST_BIN} {boardname}", encoding="utf-8", timeout=SYSTEST_TIMEOUT)
+        child.logfile_read = sys.stdout
+        fail_re = r"(Systest server exiting|exception during initialization|ERROR: Systest)"
+        try:
+            idx = child.expect(
+                [board_prompt, fail_re, r"<<Job has been requeued", pexpect.EOF],
+                timeout=SYSTEST_TIMEOUT,
+            )
+        except pexpect.TIMEOUT:
+            print("\n[ERROR] Timeout waiting for systest prompt.", file=sys.stderr)
+            cleanup_systest_session(child, board_prompt)
+            _fail(
+                "timeout waiting for systest board prompt",
+                show_manual=True,
+                child_obj=child,
+            )
+            return 1
+        if idx != 0:
+            print("\n[ERROR] systest failed before board prompt.", file=sys.stderr)
+            cleanup_systest_session(child, board_prompt)
+            _fail("systest failed before board prompt", show_manual=True, child_obj=child)
+            return 1
 
     second_host = resolve_second_client_host(args.com0_farm_host, farm_from_ping)
     if second_host == farm_from_ping and farm_from_ping and not (args.com0_farm_host or "").strip():
