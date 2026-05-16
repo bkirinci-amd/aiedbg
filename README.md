@@ -9,7 +9,7 @@ Python tooling for AMD AIE hardware debugging on Versal platforms. Uses a TCP de
 ```bash
 git clone https://gitenterprise.xilinx.com/SSW-SIP/aiedbg.git
 cd aiedbg
-python3 -m pip install --user .
+sudo python3 -m pip install `pwd`  
 
 ```
 ## Deploy Application

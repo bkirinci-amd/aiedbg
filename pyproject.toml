@@ -42,6 +42,7 @@ dev = ["pytest>=7.0", "black", "mypy", "flake8"]
 aiedbg = "aiedbg.__main__:main"
 aiedbg-deploy = "aiedbg.unified_deploy:main"
 aiedbg-setup = "aiedbg.setup_debug:main"
+aieshow = "aiedbg.aieshow:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["aiedbg"]

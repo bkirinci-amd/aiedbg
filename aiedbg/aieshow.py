@@ -1,0 +1,302 @@
+"""Real-time AIE tile status visualizer — ANSI color grid in the terminal.
+
+Reads core_status (0x32004) for every AIE tile, maps each to a short
+label + color, and redraws the grid every *--interval* seconds.
+
+Supports both ``xsdb://`` and ``baremetal://`` backends.
+
+Usage::
+
+    aieshow -t xsdb://10.23.224.213:3121
+    aieshow -t baremetal://10.10.70.10:5555 -i 2
+    AIEDBG_TARGET=xsdb://10.23.224.213 aieshow
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import signal
+import sys
+import time
+from typing import Dict, List, Tuple
+
+from aiedbg.baremetal import (
+    DeviceInfo,
+    get_device_info,
+    parse_baremetal_target,
+    read_regs_sequence,
+)
+from aiedbg.core_status import CORE_STATUS_OFFSET, summarize_core_status
+from aiedbg.tile_map import AIE_ROW_MIN, enumerate_tiles
+
+# ── ANSI helpers ─────────────────────────────────────────────────────────
+
+_RESET = "\033[0m"
+
+# (short_label, ansi_escape)
+_STATE_STYLE: Dict[str, Tuple[str, str]] = {
+    "disabled":   ("DI", "\033[2m"),                # dim
+    "enabled":    ("EN", "\033[30;43m"),             # black on yellow
+    "done":       ("DO", "\033[30;42m"),             # black on green
+    "stalled":    ("ST", "\033[97;41m"),             # white on red
+    "error_halt": ("EH", "\033[1;97;41m"),           # bold white on red
+    "debug_halt": ("DH", "\033[97;45m"),             # white on magenta
+    "reset":      ("RS", "\033[30;46m"),             # black on cyan
+}
+
+_UNKNOWN_STYLE = ("??", "\033[7m")  # reverse video fallback
+
+
+def _cell(state: str) -> str:
+    label, ansi = _STATE_STYLE.get(state, _UNKNOWN_STYLE)
+    return f"{ansi}{label}{_RESET}"
+
+
+# ── Grid rendering ───────────────────────────────────────────────────────
+
+def _render_grid(
+    states: Dict[Tuple[int, int], str],
+    num_cols: int,
+    num_rows: int,
+) -> str:
+    """Build the colored grid string.
+
+    *states* maps ``(col, row)`` → state string.
+    Rows are printed in descending order; only AIE rows (>= AIE_ROW_MIN) are shown.
+    """
+    lines: List[str] = []
+
+    # Column header
+    hdr_parts = ["     Col:"]
+    for c in range(num_cols):
+        hdr_parts.append(f"{c:>3}")
+    lines.append("".join(hdr_parts))
+
+    # Data rows (descending)
+    for row in range(num_rows - 1, AIE_ROW_MIN - 1, -1):
+        parts = [f"Row {row:>2}: "]
+        for col in range(num_cols):
+            st = states.get((col, row), "disabled")
+            parts.append(f" {_cell(st)}")
+        lines.append("".join(parts))
+
+    return "\n".join(lines)
+
+
+def _summary_line(states: Dict[Tuple[int, int], str]) -> str:
+    counts: Dict[str, int] = {}
+    for st in states.values():
+        counts[st] = counts.get(st, 0) + 1
+    order = ["enabled", "done", "disabled", "stalled", "error_halt", "debug_halt", "reset"]
+    parts = []
+    for key in order:
+        if key in counts:
+            parts.append(f"{key}:{counts[key]}")
+    # Include any unexpected states
+    for key, val in sorted(counts.items()):
+        if key not in order:
+            parts.append(f"{key}:{val}")
+    return "  ".join(parts)
+
+
+# ── Scanning ─────────────────────────────────────────────────────────────
+
+def _scan_once_baremetal(
+    host: str,
+    port: int,
+    aie_tiles: List[dict],
+) -> Dict[Tuple[int, int], str]:
+    reqs = [(int(t["col"]), int(t["row"]), CORE_STATUS_OFFSET) for t in aie_tiles]
+    timeout = max(120.0, 0.25 * len(reqs) + 10.0)
+    values = read_regs_sequence(host, port, reqs, timeout=timeout)
+    out: Dict[Tuple[int, int], str] = {}
+    for tile, reg in zip(aie_tiles, values):
+        out[(int(tile["col"]), int(tile["row"]))] = summarize_core_status(reg)
+    return out
+
+
+def _scan_once_xsdb(
+    backend: object,
+    aie_tiles: List[dict],
+) -> Dict[Tuple[int, int], str]:
+    reqs = [(int(t["col"]), int(t["row"]), CORE_STATUS_OFFSET) for t in aie_tiles]
+    values = backend.read_regs_sequence(reqs)  # type: ignore[attr-defined]
+    out: Dict[Tuple[int, int], str] = {}
+    for tile, reg in zip(aie_tiles, values):
+        out[(int(tile["col"]), int(tile["row"]))] = summarize_core_status(reg)
+    return out
+
+
+# ── Endpoint resolution (mirrors __main__._resolve_endpoint) ─────────
+
+def _parse_xsdb_target(target: str) -> Tuple[str, int]:
+    prefix = "xsdb://"
+    if not target.lower().startswith(prefix):
+        raise ValueError(f"expected target starting with {prefix!r}, got {target!r}")
+    rest = target[len(prefix):]
+    if not rest:
+        raise ValueError("empty host in xsdb target URL")
+    if ":" in rest:
+        host, port_s = rest.rsplit(":", 1)
+        return host.strip(), int(port_s.strip())
+    return rest.strip(), 3121
+
+
+def _resolve_endpoint(target: str | None) -> Tuple[str, str, int]:
+    """Return ``(scheme, host, port)``."""
+    if target:
+        target = target.strip()
+        if target.lower().startswith("xsdb://"):
+            host, port = _parse_xsdb_target(target)
+            return "xsdb", host, port
+        host, port = parse_baremetal_target(target)
+        return "baremetal", host, port
+    raise ValueError(
+        "no target specified — use -t / --target or set AIEDBG_TARGET env var"
+    )
+
+
+# ── Legend ───────────────────────────────────────────────────────────────
+
+def _legend() -> str:
+    parts: List[str] = []
+    for state, (short, _ansi) in _STATE_STYLE.items():
+        parts.append(f"{short}={state}")
+    return "Legend: " + "  ".join(parts)
+
+
+# ── Main ─────────────────────────────────────────────────────────────────
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        prog="aieshow",
+        description="Real-time AIE core status grid (ANSI terminal).",
+    )
+    parser.add_argument(
+        "-t", "--target",
+        default=None,
+        help="xsdb://HOST[:PORT] or baremetal://HOST[:PORT] (or AIEDBG_TARGET env)",
+    )
+    parser.add_argument(
+        "--device-type",
+        default="vek280",
+        choices=["vek280", "vck190", "vek385"],
+        help="device geometry (default: vek280)",
+    )
+    parser.add_argument(
+        "-i", "--interval",
+        type=float,
+        default=5.0,
+        help="refresh interval in seconds (default: 5)",
+    )
+    args = parser.parse_args()
+
+    target = args.target or os.environ.get("AIEDBG_TARGET")
+
+    try:
+        scheme, host, port = _resolve_endpoint(target)
+    except ValueError as e:
+        print(f"aieshow: {e}", file=sys.stderr)
+        return 2
+
+    # ── Connect + enumerate tiles ────────────────────────────────────
+    xsdb_be = None
+    if scheme == "xsdb":
+        from aiedbg.xsdb_backend import XsdbBackend, XsdbError
+
+        try:
+            xsdb_be = XsdbBackend(host, port, device_type=args.device_type)
+        except (XsdbError, ValueError) as e:
+            print(f"aieshow: {e}", file=sys.stderr)
+            return 1
+        info = xsdb_be.get_device_info()
+    else:
+        try:
+            info = get_device_info(host, port)
+        except (OSError, ConnectionError) as e:
+            print(f"aieshow: {e}", file=sys.stderr)
+            return 1
+
+    tiles = enumerate_tiles(info.num_cols, info.num_rows)
+    aie_tiles = [t for t in tiles if t["kind"] == "aie"]
+
+    if not aie_tiles:
+        print("aieshow: no AIE tiles found", file=sys.stderr)
+        return 1
+
+    # Header
+    if scheme == "xsdb":
+        target_label = f"xsdb://{host}:{port}"
+    else:
+        target_label = f"baremetal://{host}:{port}"
+
+    header = (
+        f"AIE Core Status \u2014 {target_label} ({args.device_type})"
+        f"   [refresh: {args.interval}s]  Ctrl-C to exit"
+    )
+    legend = _legend()
+
+    # ── Signal handling: clean exit on Ctrl-C ────────────────────────
+    _running = True
+
+    def _sigint_handler(signum: int, frame: object) -> None:
+        nonlocal _running
+        _running = False
+
+    signal.signal(signal.SIGINT, _sigint_handler)
+
+    # Hide cursor
+    sys.stdout.write("\033[?25l")
+    # Clear screen once
+    sys.stdout.write("\033[2J")
+    sys.stdout.flush()
+
+    try:
+        while _running:
+            # Scan
+            try:
+                if xsdb_be is not None:
+                    states = _scan_once_xsdb(xsdb_be, aie_tiles)
+                else:
+                    states = _scan_once_baremetal(host, port, aie_tiles)
+            except (OSError, ConnectionError, Exception) as e:
+                # Move cursor home, show error, keep trying
+                sys.stdout.write("\033[H")
+                sys.stdout.write(f"\033[2K\033[31mScan error: {e}{_RESET}\n")
+                sys.stdout.flush()
+                time.sleep(args.interval)
+                continue
+
+            # Render
+            grid = _render_grid(states, info.num_cols, info.num_rows)
+            summary = _summary_line(states)
+
+            # Cursor home + redraw (no flicker)
+            sys.stdout.write("\033[H")
+            sys.stdout.write(f"\033[2K{header}\n")
+            sys.stdout.write("\033[2K\n")
+            for line in grid.split("\n"):
+                sys.stdout.write(f"\033[2K{line}\n")
+            sys.stdout.write("\033[2K\n")
+            sys.stdout.write(f"\033[2K{summary}\n")
+            sys.stdout.write("\033[2K\n")
+            sys.stdout.write(f"\033[2K{legend}\n")
+            # Clear any leftover lines below
+            sys.stdout.write("\033[J")
+            sys.stdout.flush()
+
+            time.sleep(args.interval)
+    finally:
+        # Show cursor, clear screen
+        sys.stdout.write("\033[?25h")
+        sys.stdout.write("\033[2J\033[H")
+        sys.stdout.flush()
+        if xsdb_be is not None:
+            xsdb_be.close()
+
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
