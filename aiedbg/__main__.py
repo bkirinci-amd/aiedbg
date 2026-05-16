@@ -1,11 +1,14 @@
-"""Host TCP CLI for the baremetal AIE debug server (lwIP :5555).
+"""CLI for AIE debug: baremetal TCP server or XSDB/hw_server backend.
 
-Purpose: After the board runs ``resnet_debug_server_dual_apu.elf`` on an APU core, this module
-implements ``aiedbg`` / ``python3 -m aiedbg`` — tile list, scan cores, reg/mem read-write over
-the binary protocol (see ``aiedbg/baremetal.py`` and ``binary_protocol.h``).
+Backends:
+  - ``baremetal://HOST[:PORT]`` — TCP debug server on the board (default port 5555)
+  - ``xsdb://HOST[:PORT]``     — XSDB over JTAG via hw_server (default port 3121, no ELF needed)
 
-Usage: ``aiedbg [--json] [-t baremetal://HOST[:PORT]] {tile,scan,reg,mem} ...``
-       Or ``--host`` on each subcommand (placement rules in docs).
+Usage::
+
+    aiedbg [--json] [-t baremetal://HOST[:PORT]] {tile,scan,reg,mem} ...
+    aiedbg [--json] [-t xsdb://HOST[:PORT]] [--device-type vek280] {tile,scan,reg,mem} ...
+    # Or ``--host`` on each subcommand (placement rules in docs).
 
 Farm XSDB / BOOT / ELF load is *not* here — use ``aiedbg-deploy`` (README.md): reproduce with ``--boot-bin`` +
 ``--customer-elf``; attach TCP debug server with ``--board`` alone; customer-only is ``aiedbg-deploy --customer-only``
@@ -28,6 +31,7 @@ import sys
 from aiedbg.baremetal import (
     DeviceInfo,
     ProtocolError,
+    decompose_mmio_addr,
     get_device_info,
     parse_baremetal_target,
     read_mem,
@@ -124,34 +128,54 @@ def _test_proxy_connection(host: str, port: int, timeout: float = 2.0) -> bool:
         return False
 
 
-def _resolve_endpoint(args: argparse.Namespace) -> tuple[str, int]:
+def _parse_xsdb_target(target: str) -> tuple[str, int]:
+    """Parse ``xsdb://host`` or ``xsdb://host:port``."""
+    prefix = "xsdb://"
+    if not target.lower().startswith(prefix):
+        raise ValueError(f"expected target starting with {prefix!r}, got {target!r}")
+    rest = target[len(prefix):]
+    if not rest:
+        raise ValueError("empty host in xsdb target URL")
+    if ":" in rest:
+        host, port_s = rest.rsplit(":", 1)
+        return host.strip(), int(port_s.strip())
+    return rest.strip(), 3121
+
+
+def _resolve_endpoint(args: argparse.Namespace) -> tuple[str, str, int]:
+    """Return ``(scheme, host, port)`` where *scheme* is ``"baremetal"`` or ``"xsdb"``."""
     target = args.target or os.environ.get("AIEDBG_TARGET")
     if target:
-        return parse_baremetal_target(target.strip())
+        target = target.strip()
+        if target.lower().startswith("xsdb://"):
+            host, port = _parse_xsdb_target(target)
+            return "xsdb", host, port
+        host, port = parse_baremetal_target(target)
+        return "baremetal", host, port
     if getattr(args, "host", None):
-        return args.host, int(args.port)
+        return "baremetal", args.host, int(args.port)
 
     # Environment variables (explicit proxy configuration)
     if os.environ.get('AIEDBG_PROXY_HOST'):
         host = os.environ.get('AIEDBG_PROXY_HOST')
         port = int(os.environ.get('AIEDBG_PROXY_PORT', '15555'))
         print(f"Using proxy: {host}:{port}")
-        return host, port
+        return "baremetal", host, port
 
     # Auto-discovery: find active VEK280 board and farm host
     discovered = _auto_discover_board()
     if discovered:
-        return discovered
+        return "baremetal", discovered[0], discovered[1]
 
     # Default fallback - direct board connection
-    return '10.10.70.10', 5555
+    return "baremetal", '10.10.70.10', 5555
 
 
-def _cmd_tile_list(info: DeviceInfo, tiles: list[dict], *, as_json: bool) -> None:
+def _cmd_tile_list(info: DeviceInfo, tiles: list[dict], *, as_json: bool, backend_name: str = "baremetal") -> None:
     if as_json:
         obj = {
             "command": "tile list",
-            "backend": "baremetal",
+            "backend": backend_name,
             "device": {
                 "num_rows": info.num_rows,
                 "num_cols": info.num_cols,
@@ -203,15 +227,148 @@ def _cmd_scan_cores(
             )
 
 
+def _run_xsdb(args: argparse.Namespace, host: str, port: int) -> int:
+    """Execute the requested command using the XSDB backend."""
+    from aiedbg.xsdb_backend import XsdbBackend, XsdbError
+
+    device_type = getattr(args, "device_type", "vek280")
+    with XsdbBackend(host, port, device_type=device_type) as be:
+        if args.command == "tile" and args.tile_action == "list":
+            info = be.get_device_info()
+            tiles = enumerate_tiles(info.num_cols, info.num_rows)
+            _cmd_tile_list(info, tiles, as_json=args.json, backend_name="xsdb")
+            return 0
+        if args.command == "scan" and args.scan_action == "cores":
+            info = be.get_device_info()
+            tiles = enumerate_tiles(info.num_cols, info.num_rows)
+            aie_tiles = [t for t in tiles if t["kind"] == "aie"]
+            reqs = [(int(t["col"]), int(t["row"]), CORE_STATUS_OFFSET) for t in aie_tiles]
+            values = be.read_regs_sequence(reqs)
+            cores: list[dict] = []
+            for t, reg in zip(aie_tiles, values):
+                summary = summarize_core_status(reg)
+                entry = {
+                    "col": int(t["col"]),
+                    "row": int(t["row"]),
+                    "state": summary,
+                    "core_status_reg": reg,
+                }
+                if args.json:
+                    entry["flags"] = flags_from_core_status(reg)
+                cores.append(entry)
+            if args.json:
+                _json_print({"command": "scan cores", "cores": cores})
+            else:
+                print(f"aie_cores={len(cores)} (core status @ tile offset 0x{CORE_STATUS_OFFSET:X})")
+                for c in cores:
+                    print(
+                        f"  tile({c['col']},{c['row']})  state={c['state']}  "
+                        f"reg=0x{c['core_status_reg']:08x}"
+                    )
+            return 0
+        if args.command == "reg":
+            if args.reg_action == "read":
+                v = be.read_reg(args.col, args.row, args.addr)
+                if args.json:
+                    _json_print(
+                        {
+                            "command": "reg read",
+                            "col": args.col,
+                            "row": args.row,
+                            "addr": args.addr,
+                            "addr_hex": f"0x{args.addr:X}",
+                            "value": v,
+                            "value_hex": f"0x{v:08X}",
+                        }
+                    )
+                else:
+                    print(f"0x{v:08x}")
+                return 0
+            if args.reg_action == "read-mmio":
+                col, row, off = decompose_mmio_addr(args.mmio_addr)
+                v = be.read_reg(col, row, off)
+                if args.json:
+                    _json_print(
+                        {
+                            "command": "reg read-mmio",
+                            "mmio": args.mmio_addr,
+                            "mmio_hex": f"0x{args.mmio_addr:X}",
+                            "value": v,
+                            "value_hex": f"0x{v:08X}",
+                        }
+                    )
+                else:
+                    print(f"0x{v:08x}")
+                return 0
+            if args.reg_action == "write":
+                v = be.write_reg(args.col, args.row, args.addr, args.value)
+                if args.json:
+                    _json_print(
+                        {
+                            "command": "reg write",
+                            "col": args.col,
+                            "row": args.row,
+                            "addr": args.addr,
+                            "addr_hex": f"0x{args.addr:X}",
+                            "written": args.value,
+                            "written_hex": f"0x{args.value:08X}",
+                            "readback": v,
+                            "readback_hex": f"0x{v:08X}",
+                        }
+                    )
+                else:
+                    print(f"readback=0x{v:08x}")
+                return 0
+            if args.reg_action == "write-mmio":
+                col, row, off = decompose_mmio_addr(args.mmio_addr)
+                v = be.write_reg(col, row, off, args.value)
+                if args.json:
+                    _json_print(
+                        {
+                            "command": "reg write-mmio",
+                            "mmio": args.mmio_addr,
+                            "mmio_hex": f"0x{args.mmio_addr:X}",
+                            "written": args.value,
+                            "written_hex": f"0x{args.value:08X}",
+                            "readback": v,
+                            "readback_hex": f"0x{v:08X}",
+                        }
+                    )
+                else:
+                    print(f"readback=0x{v:08x}")
+                return 0
+        if args.command == "mem" and args.mem_action == "read":
+            words = be.read_mem(args.col, args.row, args.addr, args.nwords)
+            if args.json:
+                _json_print(
+                    {
+                        "command": "mem read",
+                        "col": args.col,
+                        "row": args.row,
+                        "addr": args.addr,
+                        "addr_hex": f"0x{args.addr:X}",
+                        "nwords": len(words),
+                        "words": words,
+                        "words_hex": [f"0x{w:08X}" for w in words],
+                    }
+                )
+            else:
+                for i, w in enumerate(words):
+                    print(f"  [{i:3d}] 0x{w:08x}")
+            return 0
+    return 2
+
+
 def main() -> int:
     root = argparse.ArgumentParser(
         prog="aiedbg",
-        description="TCP client for the baremetal AIE debug server (:5555): tile list, core scan, reg/mem.",
+        description="AIE debug CLI: baremetal TCP or XSDB/hw_server backend.",
         epilog="""
 Examples:
   python3 -m aiedbg --json reg read 0 3 0x32004         # Core status for tile (0,3)
   python3 -m aiedbg --json reg read-mmio 0x20000332004  # Same register via MMIO address
   python3 -m aiedbg --json mem read 25 5 0x0 16         # Read 16 words from tile (25,5)
+  python3 -m aiedbg -t xsdb://10.23.224.213 --json scan cores   # Via XSDB/JTAG
         """,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -224,7 +381,13 @@ Examples:
         "-t",
         "--target",
         default=None,
-        help="baremetal://HOST[:PORT] (default port 5555)",
+        help="baremetal://HOST[:PORT] or xsdb://HOST[:PORT]",
+    )
+    root.add_argument(
+        "--device-type",
+        default="vek280",
+        choices=["vek280", "vck190", "vek385"],
+        help="device geometry hint for XSDB backend (default: vek280)",
     )
 
     sub = root.add_subparsers(dest="command", required=True)
@@ -273,11 +436,21 @@ Examples:
     args = root.parse_args()
 
     try:
-        host, port = _resolve_endpoint(args)
+        scheme, host, port = _resolve_endpoint(args)
     except ValueError as e:
         print(f"aiedbg: {e}", file=sys.stderr)
         return 2
 
+    # ── XSDB backend ──
+    if scheme == "xsdb":
+        from aiedbg.xsdb_backend import XsdbError
+        try:
+            return _run_xsdb(args, host, port)
+        except (XsdbError, OSError, ValueError) as e:
+            print(f"aiedbg: {e}", file=sys.stderr)
+            return 1
+
+    # ── Baremetal TCP backend (existing) ──
     try:
         if args.command == "tile" and args.tile_action == "list":
             info = get_device_info(host, port)
