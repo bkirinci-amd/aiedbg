@@ -46,6 +46,7 @@ from aiedbg.core_status import (
     flags_from_core_status,
     summarize_core_status,
 )
+from aiedbg.device_config import DEVICE_CONFIGS, get_core_status_offset
 from aiedbg.tile_map import enumerate_tiles
 
 _KIND_LABEL = {"shim": "Shim", "memtile": "MemTile", "aie": "AIE", "unknown": "Unknown"}
@@ -199,9 +200,10 @@ def _cmd_scan_cores(
     tiles: list[dict],
     *,
     as_json: bool,
+    core_status_offset: int = CORE_STATUS_OFFSET,
 ) -> None:
     aie_tiles = [t for t in tiles if t["kind"] == "aie"]
-    reqs = [(int(t["col"]), int(t["row"]), CORE_STATUS_OFFSET) for t in aie_tiles]
+    reqs = [(int(t["col"]), int(t["row"]), core_status_offset) for t in aie_tiles]
     timeout = max(120.0, 0.25 * len(reqs) + 10.0)
     values = read_regs_sequence(host, port, reqs, timeout=timeout)
     cores: list[dict] = []
@@ -219,12 +221,67 @@ def _cmd_scan_cores(
     if as_json:
         _json_print({"command": "scan cores", "cores": cores})
     else:
-        print(f"aie_cores={len(cores)} (core status @ tile offset 0x{CORE_STATUS_OFFSET:X})")
+        print(f"aie_cores={len(cores)} (core status @ tile offset 0x{core_status_offset:X})")
         for c in cores:
             print(
                 f"  tile({c['col']},{c['row']})  state={c['state']}  "
                 f"reg=0x{c['core_status_reg']:08x}"
             )
+
+
+def _cmd_reg_lookup(args: argparse.Namespace) -> int:
+    """Handle ``reg lookup <scope> <register>`` (offline, no backend)."""
+    from aiedbg.regaddr import addr as reg_addr
+
+    device = getattr(args, "device_type", "vek280")
+    cfg = DEVICE_CONFIGS.get(device)
+    if cfg is None or cfg.get("reg_dir") is None:
+        print(
+            f"aiedbg: device {device!r} has no register definitions; "
+            f"use a device with reg_dir (e.g. pal)",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        result = reg_addr(device, args.scope, args.register)
+    except ValueError as e:
+        print(f"aiedbg: {e}", file=sys.stderr)
+        return 1
+
+    if result is None:
+        if args.json:
+            _json_print({"command": "reg lookup", "device": device, "matches": []})
+        else:
+            print(f"no matches for scope={args.scope!r} register={args.register!r}")
+        return 1
+
+    if args.json:
+        _json_print({
+            "command": "reg lookup",
+            "device": device,
+            "scope": args.scope,
+            "query": args.register,
+            "best": {
+                "module": result["module"],
+                "register": result["register"],
+                "offset": result["offset"],
+                "score": result["score"],
+            },
+            "matches": result["all_matches"],
+        })
+    else:
+        best = result
+        print(f"best: {best['module']}  {best['register']}  {best['offset']}  (score={best['score']})")
+        matches = result["all_matches"]
+        if len(matches) > 1:
+            print(f"\nall matches ({len(matches)}):")
+            for m in matches[:15]:
+                marker = " <--" if m["register"] == best["register"] and m["module"] == best["module"] else ""
+                print(f"  {m['module']:30s}  {m['register']:45s}  {m['offset']:12s}  score={m['score']}{marker}")
+            if len(matches) > 15:
+                print(f"  ... and {len(matches) - 15} more")
+    return 0
 
 
 def _run_xsdb(args: argparse.Namespace, host: str, port: int) -> int:
@@ -239,10 +296,11 @@ def _run_xsdb(args: argparse.Namespace, host: str, port: int) -> int:
             _cmd_tile_list(info, tiles, as_json=args.json, backend_name="xsdb")
             return 0
         if args.command == "scan" and args.scan_action == "cores":
+            cs_offset = get_core_status_offset(device_type)
             info = be.get_device_info()
             tiles = enumerate_tiles(info.num_cols, info.num_rows)
             aie_tiles = [t for t in tiles if t["kind"] == "aie"]
-            reqs = [(int(t["col"]), int(t["row"]), CORE_STATUS_OFFSET) for t in aie_tiles]
+            reqs = [(int(t["col"]), int(t["row"]), cs_offset) for t in aie_tiles]
             values = be.read_regs_sequence(reqs)
             cores: list[dict] = []
             for t, reg in zip(aie_tiles, values):
@@ -259,7 +317,7 @@ def _run_xsdb(args: argparse.Namespace, host: str, port: int) -> int:
             if args.json:
                 _json_print({"command": "scan cores", "cores": cores})
             else:
-                print(f"aie_cores={len(cores)} (core status @ tile offset 0x{CORE_STATUS_OFFSET:X})")
+                print(f"aie_cores={len(cores)} (core status @ tile offset 0x{cs_offset:X})")
                 for c in cores:
                     print(
                         f"  tile({c['col']},{c['row']})  state={c['state']}  "
@@ -383,11 +441,22 @@ Examples:
         default=None,
         help="baremetal://HOST[:PORT] or xsdb://HOST[:PORT]",
     )
+    _device_choices = sorted(DEVICE_CONFIGS)
+    root.add_argument(
+        "-d",
+        "--device",
+        dest="device_type",
+        default="vek280",
+        choices=_device_choices,
+        help=f"device type (choices: {', '.join(_device_choices)}; default: vek280)",
+    )
+    # Hidden backward-compat alias: --device-type still works
     root.add_argument(
         "--device-type",
-        default="vek280",
-        choices=["vek280", "vck190", "vek385"],
-        help="device geometry hint for XSDB backend (default: vek280)",
+        dest="device_type",
+        default=argparse.SUPPRESS,
+        choices=_device_choices,
+        help=argparse.SUPPRESS,
     )
 
     sub = root.add_subparsers(dest="command", required=True)
@@ -423,6 +492,12 @@ Examples:
     pwm = reg_sub.add_parser("write-mmio", help="write register via full MMIO address (DESTRUCTIVE)")
     pwm.add_argument("mmio_addr", type=_int0, help="64-bit MMIO address")
     pwm.add_argument("value", type=_int0, help="32-bit value to write")
+    plookup = reg_sub.add_parser(
+        "lookup",
+        help="fuzzy register lookup (requires -d with a device that has register definitions)",
+    )
+    plookup.add_argument("scope", help="tile type or module name (shim, tile, mem, core, ...)")
+    plookup.add_argument("register", help="register name or substring (fuzzy matched)")
 
     p_mem = sub.add_parser("mem", help="memory read: read (tile memory ≤256 words)")
     _add_host_port(p_mem)
@@ -434,6 +509,10 @@ Examples:
     pmr.add_argument("nwords", type=int, help="number of 32-bit words to read (1-256)")
 
     args = root.parse_args()
+
+    # ── reg lookup — offline, no backend connection needed ──
+    if args.command == "reg" and getattr(args, "reg_action", None) == "lookup":
+        return _cmd_reg_lookup(args)
 
     try:
         scheme, host, port = _resolve_endpoint(args)
@@ -454,13 +533,20 @@ Examples:
     try:
         if args.command == "tile" and args.tile_action == "list":
             info = get_device_info(host, port)
+            cfg = DEVICE_CONFIGS[args.device_type]
+            info = DeviceInfo(num_rows=cfg["rows"], num_cols=cfg["cols"], backend_id=info.backend_id)
             tiles = enumerate_tiles(info.num_cols, info.num_rows)
             _cmd_tile_list(info, tiles, as_json=args.json)
             return 0
         if args.command == "scan" and args.scan_action == "cores":
             info = get_device_info(host, port)
+            cfg = DEVICE_CONFIGS[args.device_type]
+            info = DeviceInfo(num_rows=cfg["rows"], num_cols=cfg["cols"], backend_id=info.backend_id)
             tiles = enumerate_tiles(info.num_cols, info.num_rows)
-            _cmd_scan_cores(host, port, tiles, as_json=args.json)
+            _cmd_scan_cores(
+                host, port, tiles, as_json=args.json,
+                core_status_offset=get_core_status_offset(args.device_type),
+            )
             return 0
         if args.command == "reg":
             if args.reg_action == "read":

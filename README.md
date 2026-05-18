@@ -42,7 +42,7 @@ aiedbg-deploy --host muscaria18 \
 | Mode | Flag | What it does |
 |------|------|-------------|
 | **ELF** (default) | `--mode elf` or omitted | Deploys debug ELF + TCP proxy to the board, sets up COM0 monitoring, verifies connection. Use with `aiedbg -t baremetal://...` |
-| **XSDB** | `--mode xsdb` | Initialises JTAG chain, starts hw_server on `0.0.0.0:3122`. No ELF needed. Use with `aiedbg -t xsdb://...` |
+| **XSDB** | `--mode xsdb` | Initialises JTAG chain, starts hw_server on `0.0.0.0:3121`. No ELF needed. Use with `aiedbg -t xsdb://...` |
 
 Both modes accept `--board` (looks up farm host via cluster-ping) or `--host` (targets a farm host directly).
 
@@ -72,8 +72,8 @@ python3 -m aiedbg --json scan cores
 
 `--mode xsdb` does three things:
 1. SSHs to the farm host, runs `systest-client` → `xsdb` → `conn` to initialise the JTAG chain
-2. Finds the `hw_server` binary (via `which` or from the running systest process) and starts a new instance on `0.0.0.0:3122` — the systest-managed hw_server on port 3121 is left untouched
-3. Verifies TCP connectivity to `<farm_host>:3122`
+2. Finds the `hw_server` binary (via `which` or from the running systest process) and starts a new instance on `0.0.0.0:3121` — the systest-managed hw_server on port 3121 is left untouched
+3. Verifies TCP connectivity to `<farm_host>:3121`
 
 Once setup completes, it prints the exact `aiedbg` command to use. Source Vitis (for local `xsdb`) then run commands with `-t xsdb://`:
 
@@ -82,28 +82,39 @@ Once setup completes, it prints the exact `aiedbg` command to use. Source Vitis 
 source /proj/xbuilds/<vitis_version>/installs/lin64/Vitis/<version>/settings64.sh
 
 # Read a single register: tile (0,3) core status register
-aiedbg -t xsdb://HOST:3122 --json reg read 0 3 0x32004
+aiedbg -t xsdb://HOST:3121 --json reg read 0 3 0x32004
 
 # Scan all AIE core statuses
-aiedbg -t xsdb://HOST:3122 --json scan cores
+aiedbg -t xsdb://HOST:3121 --json scan cores
 
 # List device tile geometry
-aiedbg -t xsdb://HOST:3122 --json tile list
+aiedbg -t xsdb://HOST:3121 --json tile list
 
 # Read 16 words of tile memory at tile (25,5)
-aiedbg -t xsdb://HOST:3122 --json mem read 25 5 0x0 16
+aiedbg -t xsdb://HOST:3121 --json mem read 25 5 0x0 16
 
 # Write a register (reads back the value after writing)
-aiedbg -t xsdb://HOST:3122 --json reg write 0 3 0x32004 0x0
+aiedbg -t xsdb://HOST:3121 --json reg write 0 3 0x32004 0x0
 
 # Use a different device geometry (default: vek280)
-aiedbg -t xsdb://HOST:3122 --device-type vck190 --json scan cores
+aiedbg -t xsdb://HOST:3121 --device-type vck190 --json scan cores
 ```
 
 You can also set the target as an environment variable to avoid repeating it:
 ```bash
-export AIEDBG_TARGET=xsdb://HOST:3122
+export AIEDBG_TARGET=xsdb://HOST:3121
 aiedbg --json scan cores
+```
+
+palmyra board
+```
+aiedbg -d pal -t xsdb://10.23.224.213:3121 --json scan cores
+```
+
+## aieshow
+
+```bash
+aieshow -d pal -t xsdb://10.23.224.213:3121
 ```
 
 The XSDB backend automatically connects to hw_server, selects the first Cortex-A7x (APU) target in the JTAG chain, and issues `mrd`/`mwr` commands against the AIE MMIO space.

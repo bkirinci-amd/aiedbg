@@ -28,6 +28,7 @@ from aiedbg.baremetal import (
     read_regs_sequence,
 )
 from aiedbg.core_status import CORE_STATUS_OFFSET, summarize_core_status
+from aiedbg.device_config import DEVICE_CONFIGS, get_core_status_offset
 from aiedbg.tile_map import AIE_ROW_MIN, enumerate_tiles
 
 # ── ANSI helpers ─────────────────────────────────────────────────────────
@@ -68,7 +69,7 @@ def _render_grid(
     lines: List[str] = []
 
     # Column header
-    hdr_parts = ["     Col:"]
+    hdr_parts = ["    Col:"]
     for c in range(num_cols):
         hdr_parts.append(f"{c:>3}")
     lines.append("".join(hdr_parts))
@@ -106,8 +107,9 @@ def _scan_once_baremetal(
     host: str,
     port: int,
     aie_tiles: List[dict],
+    core_status_offset: int = CORE_STATUS_OFFSET,
 ) -> Dict[Tuple[int, int], str]:
-    reqs = [(int(t["col"]), int(t["row"]), CORE_STATUS_OFFSET) for t in aie_tiles]
+    reqs = [(int(t["col"]), int(t["row"]), core_status_offset) for t in aie_tiles]
     timeout = max(120.0, 0.25 * len(reqs) + 10.0)
     values = read_regs_sequence(host, port, reqs, timeout=timeout)
     out: Dict[Tuple[int, int], str] = {}
@@ -119,8 +121,9 @@ def _scan_once_baremetal(
 def _scan_once_xsdb(
     backend: object,
     aie_tiles: List[dict],
+    core_status_offset: int = CORE_STATUS_OFFSET,
 ) -> Dict[Tuple[int, int], str]:
-    reqs = [(int(t["col"]), int(t["row"]), CORE_STATUS_OFFSET) for t in aie_tiles]
+    reqs = [(int(t["col"]), int(t["row"]), core_status_offset) for t in aie_tiles]
     values = backend.read_regs_sequence(reqs)  # type: ignore[attr-defined]
     out: Dict[Tuple[int, int], str] = {}
     for tile, reg in zip(aie_tiles, values):
@@ -178,11 +181,21 @@ def main() -> int:
         default=None,
         help="xsdb://HOST[:PORT] or baremetal://HOST[:PORT] (or AIEDBG_TARGET env)",
     )
+    _device_choices = sorted(DEVICE_CONFIGS)
+    parser.add_argument(
+        "-d",
+        "--device",
+        dest="device_type",
+        default="vek280",
+        choices=_device_choices,
+        help=f"device type (choices: {', '.join(_device_choices)}; default: vek280)",
+    )
     parser.add_argument(
         "--device-type",
-        default="vek280",
-        choices=["vek280", "vck190", "vek385"],
-        help="device geometry (default: vek280)",
+        dest="device_type",
+        default=argparse.SUPPRESS,
+        choices=_device_choices,
+        help=argparse.SUPPRESS,
     )
     parser.add_argument(
         "-i", "--interval",
@@ -218,12 +231,18 @@ def main() -> int:
             print(f"aieshow: {e}", file=sys.stderr)
             return 1
 
+    # Override grid dimensions from device config (the -d flag is authoritative)
+    cfg = DEVICE_CONFIGS[args.device_type]
+    info = DeviceInfo(num_rows=cfg["rows"], num_cols=cfg["cols"], backend_id=info.backend_id)
+
     tiles = enumerate_tiles(info.num_cols, info.num_rows)
     aie_tiles = [t for t in tiles if t["kind"] == "aie"]
 
     if not aie_tiles:
         print("aieshow: no AIE tiles found", file=sys.stderr)
         return 1
+
+    cs_offset = get_core_status_offset(args.device_type)
 
     # Header
     if scheme == "xsdb":
@@ -257,9 +276,9 @@ def main() -> int:
             # Scan
             try:
                 if xsdb_be is not None:
-                    states = _scan_once_xsdb(xsdb_be, aie_tiles)
+                    states = _scan_once_xsdb(xsdb_be, aie_tiles, cs_offset)
                 else:
-                    states = _scan_once_baremetal(host, port, aie_tiles)
+                    states = _scan_once_baremetal(host, port, aie_tiles, cs_offset)
             except (OSError, ConnectionError, Exception) as e:
                 # Move cursor home, show error, keep trying
                 sys.stdout.write("\033[H")

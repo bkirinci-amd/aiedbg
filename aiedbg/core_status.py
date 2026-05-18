@@ -63,9 +63,11 @@ def flags_from_core_status(reg: int) -> list[str]:
 
 
 def summarize_core_status(reg: int) -> str:
-    """Single-line coarse state for CLI (priority-ordered)."""
-    if (reg & (1 << _ENABLE)) == 0:
-        return "disabled"
+    """Single-line coarse state for CLI (priority-ordered).
+
+    Bits [1:0] encode base state: 0b00=disabled, 0b01=enabled, 0b10=reset.
+    Bit 20 (Done) is checked first — hardware may clear Enable after completion.
+    """
     if reg & (1 << _DONE):
         return "done"
     if reg & (1 << _ERROR_HALT):
@@ -74,6 +76,8 @@ def summarize_core_status(reg: int) -> str:
         return "debug_halt"
     if reg & (1 << _RESET):
         return "reset"
+    if (reg & (1 << _ENABLE)) == 0:
+        return "disabled"
     if reg & _STALL_MASK:
         return "stalled"
     return "enabled"

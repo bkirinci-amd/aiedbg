@@ -63,10 +63,13 @@ exclude = [
 # C/Python TCP forwarders (farm proxy); not under ``aiedbg/`` package dir — ship explicitly.
 "proxy/__init__.py" = "proxy/__init__.py"
 "proxy/proxy.c" = "proxy/proxy.c"
+# Device register JSON definitions
+"device/aie2ps" = "device/aie2ps"
 
 [tool.hatch.build.targets.sdist]
 include = [
     "aiedbg/",
+    "device/",
     "scripts/",
     "clients/",
     "proxy/",

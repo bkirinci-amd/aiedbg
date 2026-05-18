@@ -19,17 +19,11 @@ import subprocess
 from typing import List, Tuple
 
 from aiedbg.baremetal import AIE_MMIO_BASE, DeviceInfo
+from aiedbg.device_config import DEVICE_CONFIGS
 from aiedbg.xsdb_mrd_parser import MrdParseError, parse_mrd_multi, parse_mrd_single
 
 _COL_SHIFT = 25
 _ROW_SHIFT = 20
-
-# Hardcoded device geometries: (num_cols, num_rows)
-_DEVICE_GEOMETRIES: dict[str, tuple[int, int]] = {
-    "vek280": (38, 11),
-    "vck190": (50, 9),
-    "vek385": (38, 11),
-}
 
 _SUBPROCESS_TIMEOUT = 60
 
@@ -84,8 +78,8 @@ class XsdbBackend:
         self._port = port
         self._device_type = device_type.lower()
 
-        if self._device_type not in _DEVICE_GEOMETRIES:
-            supported = ", ".join(sorted(_DEVICE_GEOMETRIES))
+        if self._device_type not in DEVICE_CONFIGS:
+            supported = ", ".join(sorted(DEVICE_CONFIGS))
             raise ValueError(
                 f"unknown device type {device_type!r}; supported: {supported}"
             )
@@ -223,11 +217,11 @@ exit
             ) from e
 
     def get_device_info(self) -> DeviceInfo:
-        """Return hardcoded device geometry for the configured device type."""
-        cols, rows = _DEVICE_GEOMETRIES[self._device_type]
+        """Return device geometry for the configured device type."""
+        cfg = DEVICE_CONFIGS[self._device_type]
         return DeviceInfo(
-            num_rows=rows,
-            num_cols=cols,
+            num_rows=cfg["rows"],
+            num_cols=cfg["cols"],
             backend_id=f"xsdb-{self._device_type}",
         )
 
