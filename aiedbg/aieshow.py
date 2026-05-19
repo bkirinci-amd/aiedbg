@@ -5,9 +5,14 @@ label + color, and redraws the grid every *--interval* seconds.
 
 Supports both ``xsdb://`` and ``baremetal://`` backends.
 
+Modes:
+    cores  — core status grid (default)
+    dma    — per-tile DMA channel status (S2MM/MM2S × 2 channels)
+
 Usage::
 
     aieshow -t xsdb://10.23.224.213:3121
+    aieshow dma -t xsdb://10.23.224.213:3121
     aieshow -t baremetal://10.10.70.10:5555 -i 2
     AIEDBG_TARGET=xsdb://10.23.224.213 aieshow
 """
@@ -84,6 +89,96 @@ def _render_grid(
 
     return "\n".join(lines)
 
+
+# ── DMA ANSI helpers ─────────────────────────────────────────────────────
+
+# Map state -> ANSI background escape for a 2-char colored block
+_DMA_BG: Dict[str, str] = {
+    "idle":    "\033[100m",   # dark gray background
+    "started": "\033[43m",    # yellow background
+    "done":    "\033[42m",    # green background
+    "error":   "\033[41m",    # red background
+}
+
+
+def _dma_cell(state: str, label: str) -> str:
+    bg = _DMA_BG.get(state, "\033[7m")
+    return f"{bg}{label}{_RESET}"  # 2-char label with background color
+
+
+# ── DMA grid rendering ──────────────────────────────────────────────────
+
+def _render_dma_grid(
+    dma_states: Dict[Tuple[int, int], Tuple[str, str, str, str]],
+    num_cols: int,
+    num_rows: int,
+) -> str:
+    """Build the colored DMA grid string with boxed tiles.
+
+    Each tile is a 4-line, 8-char-wide box:
+        ┌──────┐
+        │ S0 S1│   (S2MM ch0 ch1 — 2 colored spaces each)
+        │ M0 M1│   (MM2S ch0 ch1 — 2 colored spaces each)
+        └──────┘
+
+    Rows are printed in descending order; only AIE rows (>= AIE_ROW_MIN) are shown.
+    """
+    lines: List[str] = []
+
+    # Column header
+    indent = "       "  # matches "Row N: " prefix (7 chars)
+    hdr = indent
+    for c in range(num_cols):
+        hdr += f"  Col {c:<2}  "   # 9 chars per col (8 box + 1 gap)
+    lines.append(hdr)
+
+    TOP    = "┌──────┐"
+    BOTTOM = "└──────┘"
+
+    for row in range(num_rows - 1, AIE_ROW_MIN - 1, -1):
+        # Line 1: top borders
+        top_border = indent
+        for col in range(num_cols):
+            top_border += TOP + " "
+        lines.append(top_border)
+
+        # Line 2: "Row N: " + S2MM cells
+        s2mm_line = f"Row {row}: "   # 7 chars
+        mm2s_line = indent
+
+        for col in range(num_cols):
+            s0, s1, m0, m1 = dma_states.get(
+                (col, row), ("idle", "idle", "idle", "idle"))
+            s2mm_line += f"│ {_dma_cell(s0, 's0')} {_dma_cell(s1, 's1')}│ "
+            mm2s_line += f"│ {_dma_cell(m0, 'm0')} {_dma_cell(m1, 'm1')}│ "
+
+        lines.append(s2mm_line)
+        lines.append(mm2s_line)
+
+        # Line 4: bottom borders
+        bot_border = indent
+        for col in range(num_cols):
+            bot_border += BOTTOM + " "
+        lines.append(bot_border)
+
+    return "\n".join(lines)
+
+
+def _dma_legend() -> str:
+    idle = f"\033[100m  \033[0m"
+    started = f"\033[43m  \033[0m"
+    done = f"\033[42m  \033[0m"
+    error = f"\033[41m  \033[0m"
+    return (f"Legend: {idle}=idle  {started}=started  {done}=done  {error}=error\n"
+            f"        Top: S2MM ch0 ch1    Bottom: MM2S ch0 ch1")
+
+
+def _scan_dma_fake(aie_tiles: List[dict]) -> Dict[Tuple[int, int], Tuple[str, str, str, str]]:
+    from aiedbg.dma_status import fake_dma_scan
+    return fake_dma_scan(aie_tiles)
+
+
+# ── Core status helpers ──────────────────────────────────────────────────
 
 def _summary_line(states: Dict[Tuple[int, int], str]) -> str:
     counts: Dict[str, int] = {}
@@ -174,7 +269,14 @@ def _legend() -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="aieshow",
-        description="Real-time AIE core status grid (ANSI terminal).",
+        description="Real-time AIE tile status grid (ANSI terminal).",
+    )
+    parser.add_argument(
+        "mode",
+        nargs="?",
+        default="cores",
+        choices=["cores", "dma"],
+        help="display mode: cores (default) or dma",
     )
     parser.add_argument(
         "-t", "--target",
@@ -242,19 +344,27 @@ def main() -> int:
         print("aieshow: no AIE tiles found", file=sys.stderr)
         return 1
 
-    cs_offset = get_core_status_offset(args.device_type)
-
     # Header
     if scheme == "xsdb":
         target_label = f"xsdb://{host}:{port}"
     else:
         target_label = f"baremetal://{host}:{port}"
 
-    header = (
-        f"AIE Core Status \u2014 {target_label} ({args.device_type})"
-        f"   [refresh: {args.interval}s]  Ctrl-C to exit"
-    )
-    legend = _legend()
+    is_dma = args.mode == "dma"
+
+    if is_dma:
+        header = (
+            f"AIE DMA Status \u2014 {target_label} ({args.device_type})"
+            f"   [refresh: {args.interval}s]  Ctrl-C to exit"
+        )
+        legend = _dma_legend()
+    else:
+        cs_offset = get_core_status_offset(args.device_type)
+        header = (
+            f"AIE Core Status \u2014 {target_label} ({args.device_type})"
+            f"   [refresh: {args.interval}s]  Ctrl-C to exit"
+        )
+        legend = _legend()
 
     # ── Signal handling: clean exit on Ctrl-C ────────────────────────
     _running = True
@@ -275,7 +385,9 @@ def main() -> int:
         while _running:
             # Scan
             try:
-                if xsdb_be is not None:
+                if is_dma:
+                    dma_states = _scan_dma_fake(aie_tiles)
+                elif xsdb_be is not None:
                     states = _scan_once_xsdb(xsdb_be, aie_tiles, cs_offset)
                 else:
                     states = _scan_once_baremetal(host, port, aie_tiles, cs_offset)
@@ -288,8 +400,11 @@ def main() -> int:
                 continue
 
             # Render
-            grid = _render_grid(states, info.num_cols, info.num_rows)
-            summary = _summary_line(states)
+            if is_dma:
+                grid = _render_dma_grid(dma_states, info.num_cols, info.num_rows)
+            else:
+                grid = _render_grid(states, info.num_cols, info.num_rows)
+                summary = _summary_line(states)
 
             # Cursor home + redraw (no flicker)
             sys.stdout.write("\033[H")
@@ -298,8 +413,9 @@ def main() -> int:
             for line in grid.split("\n"):
                 sys.stdout.write(f"\033[2K{line}\n")
             sys.stdout.write("\033[2K\n")
-            sys.stdout.write(f"\033[2K{summary}\n")
-            sys.stdout.write("\033[2K\n")
+            if not is_dma:
+                sys.stdout.write(f"\033[2K{summary}\n")
+                sys.stdout.write("\033[2K\n")
             sys.stdout.write(f"\033[2K{legend}\n")
             # Clear any leftover lines below
             sys.stdout.write("\033[J")
