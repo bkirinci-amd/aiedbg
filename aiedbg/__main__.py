@@ -229,6 +229,60 @@ def _cmd_scan_cores(
             )
 
 
+def _cmd_scan_dma_xsdb(
+    backend: object,
+    tiles: list[dict],
+    *,
+    as_json: bool,
+    device_type: str = "pal",
+) -> None:
+    """Read memory-module event_status0–3 for each AIE tile and decode DMA events."""
+    from aiedbg.dma_status import (
+        CHANNEL_ORDER,
+        MEM_EVENT_STATUS_OFFSETS,
+        decode_tile_dma,
+    )
+
+    aie_tiles = [t for t in tiles if t["kind"] == "aie"]
+
+    # Build read requests: 4 event_status registers per tile
+    reqs: list[tuple[int, int, int]] = []
+    for t in aie_tiles:
+        col, row = int(t["col"]), int(t["row"])
+        for off in MEM_EVENT_STATUS_OFFSETS:
+            reqs.append((col, row, off))
+
+    values = backend.read_regs_sequence(reqs)  # type: ignore[attr-defined]
+
+    # Group results: 4 register values per tile
+    tile_results: list[dict] = []
+    for i, t in enumerate(aie_tiles):
+        col, row = int(t["col"]), int(t["row"])
+        regs = (values[i * 4], values[i * 4 + 1],
+                values[i * 4 + 2], values[i * 4 + 3])
+        channels = decode_tile_dma(regs)
+        entry: dict = {
+            "col": col,
+            "row": row,
+            "event_status": list(regs),
+            "event_status_hex": [f"0x{r:08X}" for r in regs],
+            "channels": channels,
+        }
+        tile_results.append(entry)
+
+    if as_json:
+        _json_print({"command": "scan dma", "device": device_type, "tiles": tile_results})
+    else:
+        print(f"aie_tiles={len(aie_tiles)}  (mem event_status0–3 per tile)")
+        for tr in tile_results:
+            print(f"  tile({tr['col']},{tr['row']})  "
+                  f"evt=[{', '.join(tr['event_status_hex'])}]")
+            for ch in CHANNEL_ORDER:
+                info = tr["channels"][ch]
+                evts = ", ".join(info["active_events"]) if info["active_events"] else "none"
+                print(f"    {ch}: {info['state']:8s}  events: {evts}")
+
+
 def _cmd_reg_lookup(args: argparse.Namespace) -> int:
     """Handle ``reg lookup <scope> <register>`` (offline, no backend)."""
     from aiedbg.regaddr import addr as reg_addr
@@ -323,6 +377,11 @@ def _run_xsdb(args: argparse.Namespace, host: str, port: int) -> int:
                         f"  tile({c['col']},{c['row']})  state={c['state']}  "
                         f"reg=0x{c['core_status_reg']:08x}"
                     )
+            return 0
+        if args.command == "scan" and args.scan_action == "dma":
+            info = be.get_device_info()
+            tiles = enumerate_tiles(info.num_cols, info.num_rows)
+            _cmd_scan_dma_xsdb(be, tiles, as_json=args.json, device_type=device_type)
             return 0
         if args.command == "reg":
             if args.reg_action == "read":
@@ -482,9 +541,9 @@ Connection:
     _add_host_port(p_tl)
     p_tl.add_argument("tile_action", choices=["list"], help="get AIE device geometry and tile types")
 
-    p_sc = sub.add_parser("scan", help="Hardware survey: 'cores' reads status register (0x32004) from all AIE tiles")
+    p_sc = sub.add_parser("scan", help="Hardware survey: 'cores' reads status register; 'dma' reads DMA event status")
     _add_host_port(p_sc)
-    p_sc.add_argument("scan_action", choices=["cores"], help="read core status register on all AIE tiles")
+    p_sc.add_argument("scan_action", choices=["cores", "dma"], help="cores: core status; dma: DMA channel events")
 
     p_reg = sub.add_parser("reg", help="Register access: read/write/read-mmio/write-mmio (32-bit operations)")
     # --host/--port must appear on `reg` before the sub-action, e.g.
