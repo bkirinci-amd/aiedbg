@@ -129,7 +129,7 @@ def _render_dma_grid(
     indent = "       "  # matches "Row N: " prefix (7 chars)
     hdr = indent
     for c in range(num_cols):
-        hdr += f"  Col {c:<2}  "   # 9 chars per col (8 box + 1 gap)
+        hdr += f" Col {c:<2}  "    # 9 chars per col (8 box + 1 gap)
     lines.append(hdr)
 
     TOP    = "┌──────┐"
