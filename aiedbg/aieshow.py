@@ -248,6 +248,31 @@ def _scan_dma_xsdb(
     return out
 
 
+def _scan_dma_baremetal(
+    host: str,
+    port: int,
+    aie_tiles: List[dict],
+) -> Dict[Tuple[int, int], Tuple[str, str, str, str]]:
+    """Scan DMA status for all AIE tiles using baremetal TCP backend."""
+    from aiedbg.dma_status import MEM_EVENT_STATUS_OFFSETS, states_tuple_from_events
+
+    reqs: List[Tuple[int, int, int]] = []
+    for t in aie_tiles:
+        col, row = int(t["col"]), int(t["row"])
+        for off in MEM_EVENT_STATUS_OFFSETS:
+            reqs.append((col, row, off))
+
+    timeout = max(120.0, 1.0 * len(reqs) + 10.0)
+    values = read_regs_sequence(host, port, reqs, timeout=timeout)
+
+    out: Dict[Tuple[int, int], Tuple[str, str, str, str]] = {}
+    for i, t in enumerate(aie_tiles):
+        col, row = int(t["col"]), int(t["row"])
+        event_regs = (values[i*4], values[i*4+1], values[i*4+2], values[i*4+3])
+        out[(col, row)] = states_tuple_from_events(event_regs)
+    return out
+
+
 # ── Endpoint resolution (mirrors __main__._resolve_endpoint) ─────────
 
 def _parse_xsdb_target(target: str) -> Tuple[str, int]:
@@ -411,7 +436,7 @@ def main() -> int:
                     if xsdb_be is not None:
                         dma_states = _scan_dma_xsdb(xsdb_be, aie_tiles)
                     else:
-                        dma_states = _scan_dma_fake(aie_tiles)
+                        dma_states = _scan_dma_baremetal(host, port, aie_tiles)
                 elif xsdb_be is not None:
                     states = _scan_once_xsdb(xsdb_be, aie_tiles, cs_offset)
                 else:

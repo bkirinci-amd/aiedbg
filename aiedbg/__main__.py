@@ -229,6 +229,62 @@ def _cmd_scan_cores(
             )
 
 
+def _cmd_scan_dma_baremetal(
+    host: str,
+    port: int,
+    tiles: list[dict],
+    *,
+    as_json: bool,
+    device_type: str = "vek280",
+) -> None:
+    """Read memory-module event_status0–3 for each AIE tile and decode DMA events."""
+    from aiedbg.dma_status import (
+        CHANNEL_ORDER,
+        MEM_EVENT_STATUS_OFFSETS,
+        decode_tile_dma,
+    )
+
+    aie_tiles = [t for t in tiles if t["kind"] == "aie"]
+
+    # Build read requests: 4 event_status registers per tile
+    reqs: list[tuple[int, int, int]] = []
+    for t in aie_tiles:
+        col, row = int(t["col"]), int(t["row"])
+        for off in MEM_EVENT_STATUS_OFFSETS:
+            reqs.append((col, row, off))
+
+    timeout = max(120.0, 1.0 * len(reqs) + 10.0)  # 4x more registers than core scan
+    values = read_regs_sequence(host, port, reqs, timeout=timeout)
+
+    # Group results: 4 register values per tile
+    tile_results: list[dict] = []
+    for i, t in enumerate(aie_tiles):
+        col, row = int(t["col"]), int(t["row"])
+        regs = (values[i * 4], values[i * 4 + 1],
+                values[i * 4 + 2], values[i * 4 + 3])
+        channels = decode_tile_dma(regs)
+        entry: dict = {
+            "col": col,
+            "row": row,
+            "event_status": list(regs),
+            "event_status_hex": [f"0x{r:08X}" for r in regs],
+            "channels": channels,
+        }
+        tile_results.append(entry)
+
+    if as_json:
+        _json_print({"command": "scan dma", "device": device_type, "tiles": tile_results})
+    else:
+        print(f"aie_tiles={len(aie_tiles)}  (mem event_status0–3 per tile)")
+        for tr in tile_results:
+            print(f"  tile({tr['col']},{tr['row']})  "
+                  f"evt=[{', '.join(tr['event_status_hex'])}]")
+            for ch in CHANNEL_ORDER:
+                info = tr["channels"][ch]
+                evts = ", ".join(info["active_events"]) if info["active_events"] else "none"
+                print(f"    {ch}: {info['state']:8s}  events: {evts}")
+
+
 def _cmd_scan_dma_xsdb(
     backend: object,
     tiles: list[dict],
@@ -623,6 +679,13 @@ Connection:
                 host, port, tiles, as_json=args.json,
                 core_status_offset=get_core_status_offset(args.device_type),
             )
+            return 0
+        if args.command == "scan" and args.scan_action == "dma":
+            info = get_device_info(host, port)
+            cfg = DEVICE_CONFIGS[args.device_type]
+            info = DeviceInfo(num_rows=cfg["rows"], num_cols=cfg["cols"], backend_id=info.backend_id)
+            tiles = enumerate_tiles(info.num_cols, info.num_rows)
+            _cmd_scan_dma_baremetal(host, port, tiles, as_json=args.json, device_type=args.device_type)
             return 0
         if args.command == "reg":
             if args.reg_action == "read":
