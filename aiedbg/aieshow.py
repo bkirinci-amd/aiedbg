@@ -297,8 +297,16 @@ def _resolve_endpoint(target: str | None) -> Tuple[str, str, int]:
             return "xsdb", host, port
         host, port = parse_baremetal_target(target)
         return "baremetal", host, port
+
+    # Check for proxy environment variables (like aiedbg does)
+    proxy_host = os.environ.get('AIEDBG_PROXY_HOST')
+    if proxy_host:
+        port = int(os.environ.get('AIEDBG_PROXY_PORT', '15555'))
+        print(f"Using proxy: {proxy_host}:{port}")
+        return "baremetal", proxy_host, port
+
     raise ValueError(
-        "no target specified — use -t / --target or set AIEDBG_TARGET env var"
+        "no target specified — use -t / --target, set AIEDBG_TARGET env var, or run aiedbg-setup to configure proxy"
     )
 
 
