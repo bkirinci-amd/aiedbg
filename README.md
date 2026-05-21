@@ -114,3 +114,14 @@ aiedbg --json scan cores            # JSON core survey
 aiedbg --json scan dma              # JSON DMA survey
 aiedbg --json tile list             # JSON device geometry
 ```
+
+## HW_SERVER and XSDB
+
+- board
+```
+hw_server -stcp:0.0.0.0:3121 &
+```
+- remote xsdb
+```
+connect -url TCP:10.23.224.213:3121
+```
