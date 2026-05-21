@@ -670,16 +670,12 @@ def main() -> int:
                     if xsdb_be is not None:
                         dma_states = _scan_dma_xsdb(xsdb_be, aie_tiles, shim_tiles)
                     else:
-<<<<<<< HEAD
-                        dma_states = _scan_dma_baremetal(host, port, aie_tiles)
-=======
                         dma_states = _scan_dma_fake(aie_tiles, shim_tiles)
                 elif is_dmastatus:
                     if xsdb_be is not None:
                         dma_states = _scan_dmastatus_xsdb(xsdb_be, aie_tiles, shim_tiles)
                     else:
                         dma_states = _scan_dmastatus_fake(aie_tiles, shim_tiles)
->>>>>>> eb249ef (add new logic and handle aieshow target set)
                 elif xsdb_be is not None:
                     states = _scan_once_xsdb(xsdb_be, aie_tiles, cs_offset)
                 else:
