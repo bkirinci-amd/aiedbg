@@ -292,36 +292,80 @@ def _cmd_scan_dma_xsdb(
     as_json: bool,
     device_type: str = "pal",
 ) -> None:
-    """Read memory-module event_status0–3 for each AIE tile and decode DMA events."""
+    """Read event_status0–3 for each AIE tile (mem module) and shim tile (PL module) and decode DMA events."""
     from aiedbg.dma_status import (
         CHANNEL_ORDER,
+        DMA_STATUS_OFFSETS,
         MEM_EVENT_STATUS_OFFSETS,
+        SHIM_DMA_STATUS_OFFSETS,
+        SHIM_EVENT_STATUS_OFFSETS,
+        decode_aie_channel_status,
+        decode_shim_channel_status,
+        decode_shim_tile_dma,
         decode_tile_dma,
     )
 
     aie_tiles = [t for t in tiles if t["kind"] == "aie"]
+    shim_tiles = [t for t in tiles if t["kind"] == "shim"]
 
-    # Build read requests: 4 event_status registers per tile
+    # Build read requests: 4 event_status + 4 DMA status registers per tile
     reqs: list[tuple[int, int, int]] = []
     for t in aie_tiles:
         col, row = int(t["col"]), int(t["row"])
         for off in MEM_EVENT_STATUS_OFFSETS:
             reqs.append((col, row, off))
+        for off in DMA_STATUS_OFFSETS:
+            reqs.append((col, row, off))
+    aie_req_count = len(reqs)
+
+    for t in shim_tiles:
+        col, row = int(t["col"]), int(t["row"])
+        for off in SHIM_EVENT_STATUS_OFFSETS:
+            reqs.append((col, row, off))
+        for off in SHIM_DMA_STATUS_OFFSETS:
+            reqs.append((col, row, off))
 
     values = backend.read_regs_sequence(reqs)  # type: ignore[attr-defined]
 
-    # Group results: 4 register values per tile
+    # Group AIE results: 8 register values per tile (4 event + 4 status)
     tile_results: list[dict] = []
     for i, t in enumerate(aie_tiles):
         col, row = int(t["col"]), int(t["row"])
-        regs = (values[i * 4], values[i * 4 + 1],
-                values[i * 4 + 2], values[i * 4 + 3])
-        channels = decode_tile_dma(regs)
+        base = i * 8
+        evt_regs = (values[base], values[base + 1],
+                    values[base + 2], values[base + 3])
+        sta_regs = (values[base + 4], values[base + 5],
+                    values[base + 6], values[base + 7])
+        channels = decode_tile_dma(evt_regs)
+        for ch_idx, ch in enumerate(CHANNEL_ORDER):
+            channels[ch]["dma_status"] = decode_aie_channel_status(ch, sta_regs[ch_idx])
         entry: dict = {
             "col": col,
             "row": row,
-            "event_status": list(regs),
-            "event_status_hex": [f"0x{r:08X}" for r in regs],
+            "tile_type": "aie",
+            "event_status": list(evt_regs),
+            "event_status_hex": [f"0x{r:08X}" for r in evt_regs],
+            "channels": channels,
+        }
+        tile_results.append(entry)
+
+    # Group shim results: 8 register values per tile (4 event + 4 status)
+    for i, t in enumerate(shim_tiles):
+        col, row = int(t["col"]), int(t["row"])
+        base = aie_req_count + i * 8
+        evt_regs = (values[base], values[base + 1],
+                    values[base + 2], values[base + 3])
+        sta_regs = (values[base + 4], values[base + 5],
+                    values[base + 6], values[base + 7])
+        channels = decode_shim_tile_dma(evt_regs)
+        for ch_idx, ch in enumerate(CHANNEL_ORDER):
+            channels[ch]["dma_status"] = decode_shim_channel_status(ch, sta_regs[ch_idx])
+        entry = {
+            "col": col,
+            "row": row,
+            "tile_type": "shim",
+            "event_status": list(evt_regs),
+            "event_status_hex": [f"0x{r:08X}" for r in evt_regs],
             "channels": channels,
         }
         tile_results.append(entry)
@@ -329,14 +373,24 @@ def _cmd_scan_dma_xsdb(
     if as_json:
         _json_print({"command": "scan dma", "device": device_type, "tiles": tile_results})
     else:
-        print(f"aie_tiles={len(aie_tiles)}  (mem event_status0–3 per tile)")
+        print(f"aie_tiles={len(aie_tiles)} shim_tiles={len(shim_tiles)}  (event_status0–3 + dma_status per tile)")
         for tr in tile_results:
-            print(f"  tile({tr['col']},{tr['row']})  "
+            ttype = tr.get("tile_type", "aie")
+            label = "shim" if ttype == "shim" else "tile"
+            print(f"  {label}({tr['col']},{tr['row']})  "
                   f"evt=[{', '.join(tr['event_status_hex'])}]")
             for ch in CHANNEL_ORDER:
                 info = tr["channels"][ch]
                 evts = ", ".join(info["active_events"]) if info["active_events"] else "none"
-                print(f"    {ch}: {info['state']:8s}  events: {evts}")
+                ds = info.get("dma_status", {})
+                status_str = ""
+                if ds:
+                    flds = ds.get("fields", {})
+                    status_str = (f"  status={ds.get('value_hex', '?')}"
+                                  f" running={flds.get('Channel_Running', '?')}"
+                                  f" qsz={flds.get('Task_Queue_Size', '?')}"
+                                  f" curBD={flds.get('Cur_BD', '?')}")
+                print(f"    {ch}: {info['state']:8s}  events: {evts}{status_str}")
 
 
 def _cmd_reg_lookup(args: argparse.Namespace) -> int:
@@ -681,6 +735,18 @@ Connection:
             )
             return 0
         if args.command == "scan" and args.scan_action == "dma":
+            from aiedbg.dma_status import (
+                CHANNEL_ORDER,
+                DMA_STATUS_OFFSETS,
+                MEM_EVENT_STATUS_OFFSETS,
+                SHIM_DMA_STATUS_OFFSETS,
+                SHIM_EVENT_STATUS_OFFSETS,
+                decode_aie_channel_status,
+                decode_shim_channel_status,
+                decode_shim_tile_dma,
+                decode_tile_dma,
+            )
+
             info = get_device_info(host, port)
             cfg = DEVICE_CONFIGS[args.device_type]
             info = DeviceInfo(num_rows=cfg["rows"], num_cols=cfg["cols"], backend_id=info.backend_id)

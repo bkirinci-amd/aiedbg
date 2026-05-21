@@ -6,13 +6,15 @@ label + color, and redraws the grid every *--interval* seconds.
 Supports both ``xsdb://`` and ``baremetal://`` backends.
 
 Modes:
-    cores  — core status grid (default)
-    dma    — per-tile DMA channel status (S2MM/MM2S × 2 channels)
+    cores      — core status grid (default)
+    dmaevent   — per-tile DMA channel status from event registers (S2MM/MM2S × 2 channels)
+    dmastatus  — per-tile DMA channel status from DMA status registers
 
 Usage::
 
     aieshow -t xsdb://10.23.224.213:3121
-    aieshow dma -t xsdb://10.23.224.213:3121
+    aieshow dmaevent -t xsdb://10.23.224.213:3121
+    aieshow dmastatus -t xsdb://10.23.224.213:3121
     aieshow -t baremetal://10.10.70.10:5555 -i 2
     AIEDBG_TARGET=xsdb://10.23.224.213 aieshow
 """
@@ -98,6 +100,7 @@ _DMA_BG: Dict[str, str] = {
     "started": "\033[43m",    # yellow background
     "done":    "\033[42m",    # green background
     "error":   "\033[41m",    # red background
+    "stalled": "\033[45m",    # magenta background
 }
 
 
@@ -135,6 +138,7 @@ def _render_dma_grid(
     TOP    = "┌──────┐"
     BOTTOM = "└──────┘"
 
+    # AIE rows (descending from top)
     for row in range(num_rows - 1, AIE_ROW_MIN - 1, -1):
         # Line 1: top borders
         top_border = indent
@@ -161,6 +165,30 @@ def _render_dma_grid(
             bot_border += BOTTOM + " "
         lines.append(bot_border)
 
+    # Shim row 0
+    from aiedbg.tile_map import SHIM_ROW
+    has_shim = any(k[1] == SHIM_ROW for k in dma_states)
+    if has_shim:
+        top_border = indent
+        for col in range(num_cols):
+            top_border += TOP + " "
+        lines.append(top_border)
+
+        s2mm_line = f"Shm 0: "   # 7 chars, matches "Row N: " width
+        mm2s_line = indent
+        for col in range(num_cols):
+            s0, s1, m0, m1 = dma_states.get(
+                (col, SHIM_ROW), ("idle", "idle", "idle", "idle"))
+            s2mm_line += f"│ {_dma_cell(s0, 's0')} {_dma_cell(s1, 's1')}│ "
+            mm2s_line += f"│ {_dma_cell(m0, 'm0')} {_dma_cell(m1, 'm1')}│ "
+        lines.append(s2mm_line)
+        lines.append(mm2s_line)
+
+        bot_border = indent
+        for col in range(num_cols):
+            bot_border += BOTTOM + " "
+        lines.append(bot_border)
+
     return "\n".join(lines)
 
 
@@ -169,13 +197,182 @@ def _dma_legend() -> str:
     started = f"\033[43m  \033[0m"
     done = f"\033[42m  \033[0m"
     error = f"\033[41m  \033[0m"
-    return (f"Legend: {idle}=idle  {started}=started  {done}=done  {error}=error\n"
+    stalled = f"\033[45m  \033[0m"
+    return (f"Legend: {idle}=idle  {started}=started  {done}=done  {error}=error  {stalled}=stalled\n"
             f"        Top: S2MM ch0 ch1    Bottom: MM2S ch0 ch1")
 
 
-def _scan_dma_fake(aie_tiles: List[dict]) -> Dict[Tuple[int, int], Tuple[str, str, str, str]]:
-    from aiedbg.dma_status import fake_dma_scan
-    return fake_dma_scan(aie_tiles)
+def _scan_dma_fake(
+    aie_tiles: List[dict],
+    shim_tiles: List[dict] | None = None,
+) -> Dict[Tuple[int, int], Tuple[str, str, str, str]]:
+    from aiedbg.dma_status import fake_dma_scan, fake_shim_dma_scan
+    out = fake_dma_scan(aie_tiles)
+    if shim_tiles:
+        out.update(fake_shim_dma_scan(shim_tiles))
+    return out
+
+
+# ── DMA Status Register ANSI helpers ─────────────────────────────────
+
+_DMASTATUS_BG: Dict[str, str] = {
+    "idle":     "\033[100m",   # dark gray background
+    "starting": "\033[43m",    # yellow background
+    "running":  "\033[42m",    # green background
+    "error":    "\033[41m",    # red background
+    "stalled":  "\033[45m",    # magenta background
+}
+
+
+_STATUS_ABBREV = {
+    "idle":     "ID",
+    "starting": "ST",
+    "running":  "RN",
+    "error":    "ER",
+    "stalled":  "SL",
+}
+
+
+def _dmastatus_cell(state: str, label: str) -> str:
+    bg = _DMASTATUS_BG.get(state, "\033[7m")
+    abbrev = _STATUS_ABBREV.get(state, "??")
+    return f"{bg}{abbrev}{_RESET}"
+
+
+# ── DMA Status grid rendering ───────────────────────────────────────
+
+def _render_dmastatus_grid(
+    dma_states: Dict[Tuple[int, int], Tuple[str, str, str, str]],
+    num_cols: int,
+    num_rows: int,
+) -> str:
+    """Build the colored DMA status-register grid string with boxed tiles.
+
+    Same layout as ``_render_dma_grid`` but shows status-register-derived states.
+    """
+    lines: List[str] = []
+
+    indent = "       "
+    hdr = indent
+    for c in range(num_cols):
+        hdr += f" Col {c:<2}  "
+    lines.append(hdr)
+
+    TOP    = "┌──────┐"
+    BOTTOM = "└──────┘"
+
+    for row in range(num_rows - 1, AIE_ROW_MIN - 1, -1):
+        top_border = indent
+        for col in range(num_cols):
+            top_border += TOP + " "
+        lines.append(top_border)
+
+        s2mm_line = f"Row {row}: "
+        mm2s_line = indent
+
+        for col in range(num_cols):
+            s0, s1, m0, m1 = dma_states.get(
+                (col, row), ("idle", "idle", "idle", "idle"))
+            s2mm_line += f"│ {_dmastatus_cell(s0, 's0')} {_dmastatus_cell(s1, 's1')}│ "
+            mm2s_line += f"│ {_dmastatus_cell(m0, 'm0')} {_dmastatus_cell(m1, 'm1')}│ "
+
+        lines.append(s2mm_line)
+        lines.append(mm2s_line)
+
+        bot_border = indent
+        for col in range(num_cols):
+            bot_border += BOTTOM + " "
+        lines.append(bot_border)
+
+    # Shim row 0
+    from aiedbg.tile_map import SHIM_ROW
+    has_shim = any(k[1] == SHIM_ROW for k in dma_states)
+    if has_shim:
+        top_border = indent
+        for col in range(num_cols):
+            top_border += TOP + " "
+        lines.append(top_border)
+
+        s2mm_line = f"Shm 0: "
+        mm2s_line = indent
+        for col in range(num_cols):
+            s0, s1, m0, m1 = dma_states.get(
+                (col, SHIM_ROW), ("idle", "idle", "idle", "idle"))
+            s2mm_line += f"│ {_dmastatus_cell(s0, 's0')} {_dmastatus_cell(s1, 's1')}│ "
+            mm2s_line += f"│ {_dmastatus_cell(m0, 'm0')} {_dmastatus_cell(m1, 'm1')}│ "
+        lines.append(s2mm_line)
+        lines.append(mm2s_line)
+
+        bot_border = indent
+        for col in range(num_cols):
+            bot_border += BOTTOM + " "
+        lines.append(bot_border)
+
+    return "\n".join(lines)
+
+
+def _dmastatus_legend() -> str:
+    idle = f"\033[100mID\033[0m"
+    starting = f"\033[43mST\033[0m"
+    running = f"\033[42mRN\033[0m"
+    error = f"\033[41mER\033[0m"
+    stalled = f"\033[45mSL\033[0m"
+    return (f"Legend: {idle}=IDLE  {starting}=STARTING  {running}=RUNNING  {error}=ERROR  {stalled}=STALLED\n"
+            f"        Top: S2MM ch0 ch1    Bottom: MM2S ch0 ch1")
+
+
+def _scan_dmastatus_xsdb(
+    backend: object,
+    aie_tiles: List[dict],
+    shim_tiles: List[dict] | None = None,
+) -> Dict[Tuple[int, int], Tuple[str, str, str, str]]:
+    from aiedbg.dma_status import (
+        DMA_STATUS_OFFSETS,
+        SHIM_DMA_STATUS_OFFSETS,
+        shim_states_tuple_from_status_regs,
+        states_tuple_from_status_regs,
+    )
+
+    reqs: List[Tuple[int, int, int]] = []
+    for t in aie_tiles:
+        col, row = int(t["col"]), int(t["row"])
+        for off in DMA_STATUS_OFFSETS:
+            reqs.append((col, row, off))
+    aie_req_count = len(reqs)
+
+    if shim_tiles:
+        for t in shim_tiles:
+            col, row = int(t["col"]), int(t["row"])
+            for off in SHIM_DMA_STATUS_OFFSETS:
+                reqs.append((col, row, off))
+
+    values = backend.read_regs_sequence(reqs)  # type: ignore[attr-defined]
+
+    out: Dict[Tuple[int, int], Tuple[str, str, str, str]] = {}
+    for i, t in enumerate(aie_tiles):
+        col, row = int(t["col"]), int(t["row"])
+        sta_regs = (values[i*4], values[i*4+1], values[i*4+2], values[i*4+3])
+        out[(col, row)] = states_tuple_from_status_regs(sta_regs)
+
+    if shim_tiles:
+        for i, t in enumerate(shim_tiles):
+            col, row = int(t["col"]), int(t["row"])
+            base = aie_req_count + i * 4
+            sta_regs = (values[base], values[base+1], values[base+2], values[base+3])
+            out[(col, row)] = shim_states_tuple_from_status_regs(sta_regs)
+
+    return out
+
+
+def _scan_dmastatus_fake(
+    aie_tiles: List[dict],
+    shim_tiles: List[dict] | None = None,
+) -> Dict[Tuple[int, int], Tuple[str, str, str, str]]:
+    from aiedbg.dma_status import fake_dmastatus_scan, fake_shim_dmastatus_scan
+    out = fake_dmastatus_scan(aie_tiles)
+    if shim_tiles:
+        out.update(fake_shim_dmastatus_scan(shim_tiles))
+    return out
 
 
 # ── Core status helpers ──────────────────────────────────────────────────
@@ -229,14 +426,27 @@ def _scan_once_xsdb(
 def _scan_dma_xsdb(
     backend: object,
     aie_tiles: List[dict],
+    shim_tiles: List[dict] | None = None,
 ) -> Dict[Tuple[int, int], Tuple[str, str, str, str]]:
-    from aiedbg.dma_status import MEM_EVENT_STATUS_OFFSETS, states_tuple_from_events
+    from aiedbg.dma_status import (
+        MEM_EVENT_STATUS_OFFSETS,
+        SHIM_EVENT_STATUS_OFFSETS,
+        shim_states_tuple_from_events,
+        states_tuple_from_events,
+    )
 
     reqs: List[Tuple[int, int, int]] = []
     for t in aie_tiles:
         col, row = int(t["col"]), int(t["row"])
         for off in MEM_EVENT_STATUS_OFFSETS:
             reqs.append((col, row, off))
+    aie_req_count = len(reqs)
+
+    if shim_tiles:
+        for t in shim_tiles:
+            col, row = int(t["col"]), int(t["row"])
+            for off in SHIM_EVENT_STATUS_OFFSETS:
+                reqs.append((col, row, off))
 
     values = backend.read_regs_sequence(reqs)  # type: ignore[attr-defined]
 
@@ -245,6 +455,14 @@ def _scan_dma_xsdb(
         col, row = int(t["col"]), int(t["row"])
         event_regs = (values[i*4], values[i*4+1], values[i*4+2], values[i*4+3])
         out[(col, row)] = states_tuple_from_events(event_regs)
+
+    if shim_tiles:
+        for i, t in enumerate(shim_tiles):
+            col, row = int(t["col"]), int(t["row"])
+            base = aie_req_count + i * 4
+            event_regs = (values[base], values[base+1], values[base+2], values[base+3])
+            out[(col, row)] = shim_states_tuple_from_events(event_regs)
+
     return out
 
 
@@ -330,8 +548,8 @@ def main() -> int:
         "mode",
         nargs="?",
         default="cores",
-        choices=["cores", "dma"],
-        help="display mode: cores (default) or dma",
+        choices=["cores", "dmaevent", "dmastatus"],
+        help="display mode: cores (default), dmaevent, or dmastatus",
     )
     parser.add_argument(
         "-t", "--target",
@@ -394,6 +612,7 @@ def main() -> int:
 
     tiles = enumerate_tiles(info.num_cols, info.num_rows)
     aie_tiles = [t for t in tiles if t["kind"] == "aie"]
+    shim_tiles = [t for t in tiles if t["kind"] == "shim"]
 
     if not aie_tiles:
         print("aieshow: no AIE tiles found", file=sys.stderr)
@@ -405,14 +624,21 @@ def main() -> int:
     else:
         target_label = f"baremetal://{host}:{port}"
 
-    is_dma = args.mode == "dma"
+    is_dmaevent = args.mode == "dmaevent"
+    is_dmastatus = args.mode == "dmastatus"
 
-    if is_dma:
+    if is_dmaevent:
         header = (
-            f"AIE DMA Status \u2014 {target_label} ({args.device_type})"
+            f"AIE DMA Event Status \u2014 {target_label} ({args.device_type})"
             f"   [refresh: {args.interval}s]  Ctrl-C to exit"
         )
         legend = _dma_legend()
+    elif is_dmastatus:
+        header = (
+            f"AIE DMA Register Status \u2014 {target_label} ({args.device_type})"
+            f"   [refresh: {args.interval}s]  Ctrl-C to exit"
+        )
+        legend = _dmastatus_legend()
     else:
         cs_offset = get_core_status_offset(args.device_type)
         header = (
@@ -440,11 +666,20 @@ def main() -> int:
         while _running:
             # Scan
             try:
-                if is_dma:
+                if is_dmaevent:
                     if xsdb_be is not None:
-                        dma_states = _scan_dma_xsdb(xsdb_be, aie_tiles)
+                        dma_states = _scan_dma_xsdb(xsdb_be, aie_tiles, shim_tiles)
                     else:
+<<<<<<< HEAD
                         dma_states = _scan_dma_baremetal(host, port, aie_tiles)
+=======
+                        dma_states = _scan_dma_fake(aie_tiles, shim_tiles)
+                elif is_dmastatus:
+                    if xsdb_be is not None:
+                        dma_states = _scan_dmastatus_xsdb(xsdb_be, aie_tiles, shim_tiles)
+                    else:
+                        dma_states = _scan_dmastatus_fake(aie_tiles, shim_tiles)
+>>>>>>> eb249ef (add new logic and handle aieshow target set)
                 elif xsdb_be is not None:
                     states = _scan_once_xsdb(xsdb_be, aie_tiles, cs_offset)
                 else:
@@ -458,25 +693,25 @@ def main() -> int:
                 continue
 
             # Render
-            if is_dma:
+            if is_dmaevent:
                 grid = _render_dma_grid(dma_states, info.num_cols, info.num_rows)
+            elif is_dmastatus:
+                grid = _render_dmastatus_grid(dma_states, info.num_cols, info.num_rows)
             else:
                 grid = _render_grid(states, info.num_cols, info.num_rows)
                 summary = _summary_line(states)
 
-            # Cursor home + redraw (no flicker)
-            sys.stdout.write("\033[H")
-            sys.stdout.write(f"\033[2K{header}\n")
-            sys.stdout.write("\033[2K\n")
+            # Cursor home, clear entire screen, then redraw
+            sys.stdout.write("\033[H\033[2J")
+            sys.stdout.write(f"{header}\n")
+            sys.stdout.write("\n")
             for line in grid.split("\n"):
-                sys.stdout.write(f"\033[2K{line}\n")
-            sys.stdout.write("\033[2K\n")
-            if not is_dma:
-                sys.stdout.write(f"\033[2K{summary}\n")
-                sys.stdout.write("\033[2K\n")
-            sys.stdout.write(f"\033[2K{legend}\n")
-            # Clear any leftover lines below
-            sys.stdout.write("\033[J")
+                sys.stdout.write(f"{line}\n")
+            sys.stdout.write("\n")
+            if not (is_dmaevent or is_dmastatus):
+                sys.stdout.write(f"{summary}\n")
+                sys.stdout.write("\n")
+            sys.stdout.write(f"{legend}\n")
             sys.stdout.flush()
 
             time.sleep(args.interval)

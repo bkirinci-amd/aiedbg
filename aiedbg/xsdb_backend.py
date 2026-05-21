@@ -27,6 +27,11 @@ _ROW_SHIFT = 20
 
 _SUBPROCESS_TIMEOUT = 60
 
+# Tcl snippet: simply select target 1.
+_TCL_SELECT_DEFAULT = r"""
+ta 1
+"""
+
 # Tcl snippet: select a Cortex-A* (APU) target, preferring one that is Running.
 _TCL_SELECT_APU = r"""
 # Select Cortex-A* (APU) target — prefer one marked (Running)
@@ -73,10 +78,12 @@ class XsdbBackend:
         port: int = 3121,
         *,
         device_type: str = "vek280",
+        auto_detect_target: bool = False,
     ) -> None:
         self._host = host
         self._port = port
         self._device_type = device_type.lower()
+        self._auto_detect_target = auto_detect_target
 
         if self._device_type not in DEVICE_CONFIGS:
             supported = ", ".join(sorted(DEVICE_CONFIGS))
@@ -90,6 +97,11 @@ class XsdbBackend:
                 "xsdb not found in PATH. Source Vitis settings before using the XSDB backend."
             )
         self._xsdb_path = xsdb_path
+
+    @property
+    def _tcl_select_target(self) -> str:
+        """Return the Tcl snippet for target selection."""
+        return _TCL_SELECT_APU if self._auto_detect_target else _TCL_SELECT_DEFAULT
 
     def _run_tcl(self, tcl_body: str) -> str:
         """Build a complete Tcl script, run it via ``xsdb -eval``, return stdout.
@@ -106,7 +118,7 @@ if {{[catch {{connect -url $url}} result]}} {{
     puts "CONNECT_ERROR: $result"
     exit 1
 }}
-{_TCL_SELECT_APU}
+{self._tcl_select_target}
 # --- user commands ---
 {tcl_body}
 
@@ -248,7 +260,7 @@ if {{[catch {{connect -url $url}} result]}} {{
     puts "CONNECT_ERROR: $result"
     exit 1
 }}
-{_TCL_SELECT_APU}
+{self._tcl_select_target}
 {tcl_body}
 
 disconnect
