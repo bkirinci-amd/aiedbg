@@ -60,6 +60,9 @@ def _load_all_json(json_dir: str) -> tuple[dict[str, list[str]], list[tuple[str,
 
     for path in sorted(_glob.glob(os.path.join(json_dir, "aie2ps*.json"))):
         filename = os.path.basename(path)
+        # Skip event files and DMA status files - they have different structure
+        if "events" in filename or "dmastatus" in filename:
+            continue
         # aie2ps<TYPE>.json -> TYPE   e.g. aie2pstile.json -> tile
         tile_type = filename.replace("aie2ps", "").replace(".json", "")
 

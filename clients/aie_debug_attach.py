@@ -1430,8 +1430,8 @@ Examples:
              'ssh HOST then runs systest-client; board name is parsed from the Systest prompt. '
              'Mutually exclusive with --board.',
     )
-    board_group.add_argument('--board-type', default="vek280",
-                            help='Board type for cluster-ping (default: %(default)s)')
+    board_group.add_argument('--board-type', default=None,
+                            help='Board type for cluster-ping (auto-detected from board name if not specified)')
     board_group.add_argument('--device-rev', default="",
                             help='Device revision filter for cluster-ping')
     board_group.add_argument(
@@ -1566,6 +1566,12 @@ Examples:
                                help='Verbose output')
 
     parsed = parser.parse_args(args)
+
+    # Extract device type from board name if not specified
+    if parsed.board_type is None and parsed.board:
+        # Extract device type from board name (e.g., 'vek385-2' -> 'vek385')
+        parsed.board_type = parsed.board.split('-')[0].lower() if '-' in parsed.board else parsed.board.lower()
+
     if parsed.xsdb_predow is None:
         parsed.xsdb_predow = []
 

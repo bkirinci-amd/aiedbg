@@ -61,6 +61,58 @@ def _int0(s: str) -> int:
     return int(s, 0)
 
 
+def _resolve_register_address(col: int, row: int, addr_or_name: str, device_type: str | None) -> tuple[int, str | None]:
+    """Resolve register address from numeric value or name.
+
+    Args:
+        col: Tile column
+        row: Tile row
+        addr_or_name: Either hex/decimal address string or register name
+        device_type: Device type for named register lookup
+
+    Returns:
+        tuple of (resolved_address, event_decode_module_type)
+        event_decode_module_type is None for numeric addresses
+    """
+    # Try to parse as numeric address first
+    try:
+        addr = int(addr_or_name, 0)
+        return addr, None
+    except ValueError:
+        pass
+
+    # Handle named register lookup
+    if not device_type:
+        raise ValueError("Device type required for named register lookup (use -d/--device)")
+
+    from aiedbg.device_config import DEVICE_CONFIGS
+    cfg = DEVICE_CONFIGS.get(device_type)
+    if cfg is None or cfg.get("reg_dir") is None:
+        raise ValueError(f"Device {device_type} has no register definitions; use a device with reg_dir (e.g. vek385, pal)")
+
+    from aiedbg.regaddr import faddr
+    try:
+        result = faddr(device_type, col, row, addr_or_name)
+        if result is None:
+            raise ValueError(f"No register matches found for '{addr_or_name}' in tile ({col},{row})")
+
+        # Determine module type for event decoding
+        module_name = result["module"].lower()
+        if "memory" in module_name:
+            event_decode_type = "coremem"
+        elif "core" in module_name:
+            event_decode_type = "core"
+        elif "shim" in module_name:
+            event_decode_type = "shim"
+        else:
+            event_decode_type = None
+
+        return int(result["offset"], 16), event_decode_type
+
+    except Exception as e:
+        raise ValueError(f"Named register lookup failed: {e}")
+
+
 def _add_host_port(p: argparse.ArgumentParser) -> None:
     p.add_argument("--host", default=None, help="board IP (if no --target / AIEDBG_TARGET)")
     p.add_argument("--port", type=int, default=5555)
@@ -503,21 +555,45 @@ def _run_xsdb(args: argparse.Namespace, host: str, port: int) -> int:
             return 0
         if args.command == "reg":
             if args.reg_action == "read":
-                v = be.read_reg(args.col, args.row, args.addr)
+                # Resolve named register if needed
+                resolved_addr, event_decode_type = _resolve_register_address(
+                    args.col, args.row, args.addr, device_type
+                )
+                v = be.read_reg(args.col, args.row, resolved_addr)
+
+                # Decode events if this is an event status register
+                event_info = None
+                addr_lower = args.addr.lower()
+                if event_decode_type and ("eventstatus" in addr_lower or "event_status" in addr_lower or "coremem" in addr_lower):
+                    from aiedbg.event_decoder import decode_event_status, format_event_status
+                    events = decode_event_status(event_decode_type, v)
+                    event_info = {
+                        "module_type": event_decode_type,
+                        "events": events,
+                        "formatted": format_event_status(event_decode_type, v, events)
+                    }
+
                 if args.json:
-                    _json_print(
-                        {
-                            "command": "reg read",
-                            "col": args.col,
-                            "row": args.row,
-                            "addr": args.addr,
-                            "addr_hex": f"0x{args.addr:X}",
-                            "value": v,
-                            "value_hex": f"0x{v:08X}",
-                        }
-                    )
+                    output = {
+                        "command": "reg read",
+                        "col": args.col,
+                        "row": args.row,
+                        "addr": resolved_addr,
+                        "addr_hex": f"0x{resolved_addr:X}",
+                        "value": v,
+                        "value_hex": f"0x{v:08X}",
+                    }
+                    if isinstance(args.addr, str) and not args.addr.isdigit():
+                        output["register_name"] = args.addr
+                    if event_info:
+                        output["event_decode"] = event_info
+                    _json_print(output)
                 else:
-                    print(f"0x{v:08x}")
+                    if event_info:
+                        print(event_info["formatted"])
+                        print(f"Raw value: 0x{v:08x}")
+                    else:
+                        print(f"0x{v:08x}")
                 return 0
             if args.reg_action == "read-mmio":
                 col, row, off = decompose_mmio_addr(args.mmio_addr)
@@ -672,7 +748,7 @@ Connection:
     pr = reg_sub.add_parser("read", help="read register via tile coordinates")
     pr.add_argument("col", type=_int0, help="tile column (0-based)")
     pr.add_argument("row", type=_int0, help="tile row (0-based)")
-    pr.add_argument("addr", type=_int0, help="tile-relative register offset (e.g. 0x32004 for core status)")
+    pr.add_argument("addr", type=str, help="tile-relative register offset (e.g. 0x32004) or register name (e.g. eventstatus0)")
     prm = reg_sub.add_parser(
         "read-mmio",
         help="read register via full 64-bit MMIO address",
@@ -763,21 +839,45 @@ Connection:
             return 0
         if args.command == "reg":
             if args.reg_action == "read":
-                v = read_reg(host, port, args.col, args.row, args.addr)
+                # Resolve named register if needed
+                resolved_addr, event_decode_type = _resolve_register_address(
+                    args.col, args.row, args.addr, args.device_type
+                )
+                v = read_reg(host, port, args.col, args.row, resolved_addr)
+
+                # Decode events if this is an event status register
+                event_info = None
+                addr_lower = args.addr.lower()
+                if event_decode_type and ("eventstatus" in addr_lower or "event_status" in addr_lower or "coremem" in addr_lower):
+                    from aiedbg.event_decoder import decode_event_status, format_event_status
+                    events = decode_event_status(event_decode_type, v)
+                    event_info = {
+                        "module_type": event_decode_type,
+                        "events": events,
+                        "formatted": format_event_status(event_decode_type, v, events)
+                    }
+
                 if args.json:
-                    _json_print(
-                        {
-                            "command": "reg read",
-                            "col": args.col,
-                            "row": args.row,
-                            "addr": args.addr,
-                            "addr_hex": f"0x{args.addr:X}",
-                            "value": v,
-                            "value_hex": f"0x{v:08X}",
-                        }
-                    )
+                    output = {
+                        "command": "reg read",
+                        "col": args.col,
+                        "row": args.row,
+                        "addr": resolved_addr,
+                        "addr_hex": f"0x{resolved_addr:X}",
+                        "value": v,
+                        "value_hex": f"0x{v:08X}",
+                    }
+                    if isinstance(args.addr, str) and not args.addr.isdigit():
+                        output["register_name"] = args.addr
+                    if event_info:
+                        output["event_decode"] = event_info
+                    _json_print(output)
                 else:
-                    print(f"0x{v:08x}")
+                    if event_info:
+                        print(event_info["formatted"])
+                        print(f"Raw value: 0x{v:08x}")
+                    else:
+                        print(f"0x{v:08x}")
                 return 0
             if args.reg_action == "read-mmio":
                 v = read_reg_mmio(host, port, args.mmio_addr)

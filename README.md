@@ -94,4 +94,10 @@ aieshow -d vek280 cores -i 2         # Custom refresh interval (2 seconds)
 aiedbg -d vck190 scan cores          # VCK190 support (50x9)
 aiedbg -d vek385 scan cores          # VEK385 support (38x7)
 aiedbg -d pal scan cores             # Palmyra board (12x7)
+
+# Named register support (VEK385/PAL only - 2000+ registers with event decoding)
+aiedbg -d vek385 reg read 0 3 eventstatus0    # Core event status with bit decoding
+aiedbg -d vek385 reg read 0 3 coremem         # Core memory status with events
+aiedbg -d vek385 reg read 0 3 corecontrol     # Core control register
+aiedbg -d pal reg read 1 2 lockvalue          # Memory tile lock status
 ```

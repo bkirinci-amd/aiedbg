@@ -1,0 +1,420 @@
+{
+  "file": "aie2psshim.html",
+  "module_name": "aie2ps_noc_module",
+  "registers": [
+    {
+      "register_name": "DMA_S2MM_Status_0",
+      "register_address": "0x00009320",
+      "description": "DMA S2MM Status Register Ch0",
+      "width": 32,
+      "reset_value": "0x00000000",
+      "fields": [
+        {
+          "field_name": "Cur_BD",
+          "bits": "27:24",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Current BD channel is operating on"
+        },
+        {
+          "field_name": "Task_Queue_Size",
+          "bits": "22:20",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Current number of tasks in queue. Range [0:4]"
+        },
+        {
+          "field_name": "Channel_Running",
+          "bits": "19",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "0=channel data path idle AND queue empty; 1=channel operating on a transfer OR queue not empty"
+        },
+        {
+          "field_name": "Task_Queue_Overflow",
+          "bits": "18",
+          "type": "wtc",
+          "reset_value": "0x0",
+          "description": "Attempt to write to full task queue, channel 0. Sticky bit, write to clear"
+        },
+        {
+          "field_name": "AXI_MM_Slave_Error",
+          "bits": "17",
+          "type": "wtc",
+          "reset_value": "0x0",
+          "description": "AXI-MM slave error in channel. Sticky bit, write to clear"
+        },
+        {
+          "field_name": "AXI_MM_Decode_Error",
+          "bits": "16",
+          "type": "wtc",
+          "reset_value": "0x0",
+          "description": "AXI-MM decode error in channel. Sticky bit, write to clear"
+        },
+        {
+          "field_name": "Error_FoT_BDs_per_Task",
+          "bits": "13",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Error: Channel in FoT_counts_with_task_tokens mode and too many BD calls in one task. The count FIFO is full"
+        },
+        {
+          "field_name": "Error_FoT_Length_Exceeded",
+          "bits": "12",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Error: Channel in FoT mode, Buffer_Length words received but no TLAST received"
+        },
+        {
+          "field_name": "Error_BD_Invalid",
+          "bits": "11",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Error: BD loaded by channel has valid bit not set."
+        },
+        {
+          "field_name": "Error_BD_Unavailable",
+          "bits": "10",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Error: Channel attempted to load an invalid BD ID (out-of-order mode)"
+        },
+        {
+          "field_name": "Stalled_TCT_or_Count_FIFO_Full",
+          "bits": "5",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Channel stalled due to task complete token backpressure or Finish on TLAST count backpressure"
+        },
+        {
+          "field_name": "Stalled_Stream_Starvation",
+          "bits": "4",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Channel stalled on stream access"
+        },
+        {
+          "field_name": "Stalled_Lock_Rel",
+          "bits": "3",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Channel stalled while requesting lock release"
+        },
+        {
+          "field_name": "Stalled_Lock_Acq",
+          "bits": "2",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Channel stalled while requesting lock acquire"
+        },
+        {
+          "field_name": "Status",
+          "bits": "1:0",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Channel control state machine status. Encoding is: 00=IDLE, 01=STARTING, 10=RUNNING"
+        }
+      ]
+    },
+    {
+      "register_name": "DMA_S2MM_Status_1",
+      "register_address": "0x00009324",
+      "description": "DMA S2MM Status Register Ch1",
+      "width": 32,
+      "reset_value": "0x00000000",
+      "fields": [
+        {
+          "field_name": "Cur_BD",
+          "bits": "27:24",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Current BD channel is operating on"
+        },
+        {
+          "field_name": "Task_Queue_Size",
+          "bits": "22:20",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Current number of tasks in queue. Range [0:4]"
+        },
+        {
+          "field_name": "Channel_Running",
+          "bits": "19",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "0=channel data path idle AND queue empty; 1=channel operating on a transfer OR queue not empty"
+        },
+        {
+          "field_name": "Task_Queue_Overflow",
+          "bits": "18",
+          "type": "wtc",
+          "reset_value": "0x0",
+          "description": "Attempt to write to full task queue, channel 0. Sticky bit, write to clear"
+        },
+        {
+          "field_name": "AXI_MM_Slave_Error",
+          "bits": "17",
+          "type": "wtc",
+          "reset_value": "0x0",
+          "description": "AXI-MM slave error in channel. Sticky bit, write to clear"
+        },
+        {
+          "field_name": "AXI_MM_Decode_Error",
+          "bits": "16",
+          "type": "wtc",
+          "reset_value": "0x0",
+          "description": "AXI-MM decode error in channel. Sticky bit, write to clear"
+        },
+        {
+          "field_name": "Error_FoT_BDs_per_Task",
+          "bits": "13",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Error: Channel in FoT_counts_with_task_tokens mode and too many BD calls in one task. The count FIFO is full"
+        },
+        {
+          "field_name": "Error_FoT_Length_Exceeded",
+          "bits": "12",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Error: Channel in FoT mode, Buffer_Length words received but no TLAST received"
+        },
+        {
+          "field_name": "Error_BD_Invalid",
+          "bits": "11",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Error: BD loaded by channel has valid bit not set."
+        },
+        {
+          "field_name": "Error_BD_Unavailable",
+          "bits": "10",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Error: Channel attempted to load an invalid BD ID (out-of-order mode)"
+        },
+        {
+          "field_name": "Stalled_TCT_or_Count_FIFO_Full",
+          "bits": "5",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Channel stalled due to task complete token backpressure or Finish on TLAST count backpressure"
+        },
+        {
+          "field_name": "Stalled_Stream_Starvation",
+          "bits": "4",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Channel stalled on stream access"
+        },
+        {
+          "field_name": "Stalled_Lock_Rel",
+          "bits": "3",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Channel stalled while requesting lock release"
+        },
+        {
+          "field_name": "Stalled_Lock_Acq",
+          "bits": "2",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Channel stalled while requesting lock acquire"
+        },
+        {
+          "field_name": "Status",
+          "bits": "1:0",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Channel control state machine status. Encoding is: 00=IDLE, 01=STARTING, 10=RUNNING"
+        }
+      ]
+    },
+    {
+      "register_name": "DMA_MM2S_Status_0",
+      "register_address": "0x00009328",
+      "description": "DMA MM2S Status Register Ch0",
+      "width": 32,
+      "reset_value": "0x00000000",
+      "fields": [
+        {
+          "field_name": "Cur_BD",
+          "bits": "28:25",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Current BD channel is operating on"
+        },
+        {
+          "field_name": "Task_Queue_Size",
+          "bits": "24:20",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Current number of tasks in queue. Range [0:16]"
+        },
+        {
+          "field_name": "Channel_Running",
+          "bits": "19",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "0=channel data path idle AND queue empty; 1=channel operating on a transfer OR queue not empty"
+        },
+        {
+          "field_name": "Task_Queue_Overflow",
+          "bits": "18",
+          "type": "wtc",
+          "reset_value": "0x0",
+          "description": "Attempt to write to full task queue, channel 0. Sticky bit, write to clear"
+        },
+        {
+          "field_name": "AXI_MM_Slave_Error",
+          "bits": "17",
+          "type": "wtc",
+          "reset_value": "0x0",
+          "description": "AXI-MM slave error in channel. Sticky bit, write to clear"
+        },
+        {
+          "field_name": "AXI_MM_Decode_Error",
+          "bits": "16",
+          "type": "wtc",
+          "reset_value": "0x0",
+          "description": "AXI-MM decode error in channel. Sticky bit, write to clear"
+        },
+        {
+          "field_name": "Error_BD_Invalid",
+          "bits": "11",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Error: BD loaded by channel has valid bit not set."
+        },
+        {
+          "field_name": "Stalled_TCT",
+          "bits": "5",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Channel stalled due to task complete token backpressure"
+        },
+        {
+          "field_name": "Stalled_Stream_Backpressure",
+          "bits": "4",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Channel stalled on stream access"
+        },
+        {
+          "field_name": "Stalled_Lock_Rel",
+          "bits": "3",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Channel stalled while requesting lock release"
+        },
+        {
+          "field_name": "Stalled_Lock_Acq",
+          "bits": "2",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Channel stalled while requesting lock acquire"
+        },
+        {
+          "field_name": "Status",
+          "bits": "1:0",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Channel control state machine status. Encoding is: 00=IDLE, 01=STARTING, 10=RUNNING"
+        }
+      ]
+    },
+    {
+      "register_name": "DMA_MM2S_Status_1",
+      "register_address": "0x0000932C",
+      "description": "DMA MM2S Status Register Ch1",
+      "width": 32,
+      "reset_value": "0x00000000",
+      "fields": [
+        {
+          "field_name": "Cur_BD",
+          "bits": "28:25",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Current BD channel is operating on"
+        },
+        {
+          "field_name": "Task_Queue_Size",
+          "bits": "24:20",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Current number of tasks in queue. Range [0:16]"
+        },
+        {
+          "field_name": "Channel_Running",
+          "bits": "19",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "0=channel data path idle AND queue empty; 1=channel operating on a transfer OR queue not empty"
+        },
+        {
+          "field_name": "Task_Queue_Overflow",
+          "bits": "18",
+          "type": "wtc",
+          "reset_value": "0x0",
+          "description": "Attempt to write to full task queue, channel 0. Sticky bit, write to clear"
+        },
+        {
+          "field_name": "AXI_MM_Slave_Error",
+          "bits": "17",
+          "type": "wtc",
+          "reset_value": "0x0",
+          "description": "AXI-MM slave error in channel. Sticky bit, write to clear"
+        },
+        {
+          "field_name": "AXI_MM_Decode_Error",
+          "bits": "16",
+          "type": "wtc",
+          "reset_value": "0x0",
+          "description": "AXI-MM decode error in channel. Sticky bit, write to clear"
+        },
+        {
+          "field_name": "Error_BD_Invalid",
+          "bits": "11",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Error: BD loaded by channel has valid bit not set."
+        },
+        {
+          "field_name": "Stalled_TCT",
+          "bits": "5",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Channel stalled due to task complete token backpressure"
+        },
+        {
+          "field_name": "Stalled_Stream_Backpressure",
+          "bits": "4",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Channel stalled on stream access"
+        },
+        {
+          "field_name": "Stalled_Lock_Rel",
+          "bits": "3",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Channel stalled while requesting lock release"
+        },
+        {
+          "field_name": "Stalled_Lock_Acq",
+          "bits": "2",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Channel stalled while requesting lock acquire"
+        },
+        {
+          "field_name": "Status",
+          "bits": "1:0",
+          "type": "ro",
+          "reset_value": "0x0",
+          "description": "Channel control state machine status. Encoding is: 00=IDLE, 01=STARTING, 10=RUNNING"
+        }
+      ]
+    }
+  ]
+}

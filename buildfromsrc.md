@@ -21,6 +21,7 @@ cd example/resnet_debug_adapter
 Build testkernel for debugging scenarios:
 
 ```bash
+# VEK280
 cd /path/to/aiebaremetal/example
 make clean
 cd testkernel
@@ -28,11 +29,3 @@ source ./build.sh 2 -bootgen
 cp vek280.elf ~/
 cp build/Vek280BOOT.BIN ~/
 ```
-
----
-
-## 3. Migration Notes
-
-- **Fixed**: XSCT deprecation issue resolved via Vitis Python API
-- **Compatible**: Works with Vitis 2026.1 and later
-- **Files**: `script/build_liblwip.py` replaces `script/build_liblwip.tcl`
