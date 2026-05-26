@@ -18,40 +18,20 @@ aiedbg-setup --help         # Debug setup: proxy + debug server + network verifi
 aiedbg --help               # Hardware debugging: tile list, scan cores/dma, register/memory access
 aieshow --help              # Real-time visual AIE status grid in terminal
 
-aiedbg tile list            # Get AIE device geometry and tile layout
-aiedbg scan cores           # Survey core status on all AIE tiles
-aiedbg scan dma             # Survey DMA channel status on all AIE tiles
-aiedbg reg read COL ROW ADDR    # Register read
-aiedbg reg write COL ROW ADDR VAL   # Register write
-aiedbg mem read COL ROW ADDR SIZE   # Read tile memory
-
-aieshow cores               # Real-time core status grid
-aieshow dma                 # Real-time DMA status grid
-
-# tile named register finding feature for vek385 next
+# Next Feature: vek385 tile named register finding
 ```
 
+## Building Debug Components
 
-## Platform Files
+To build debug server ELF files or custom applications, see [buildfromsrc.md](buildfromsrc.md).
 
-| Platform | BOOT.BIN | ELF |
-|----------|----------|-----|
-| VCK190 | `Vck190BOOT.BIN` | `vck190.elf` |
-| VEK280 | `Vek280BOOT.BIN` | `vek280.elf` |
-| VEK385 | `vek385.BIN` | `vek385.elf` |
+**Note**: Build system has been updated to use Vitis Python API (Vitis 2026.1+) for improved compatibility.
 
 ## Deploy Application
 
 ```bash
 # VEK280
-aiedbg-deploy --board vek280-4 \
-  --boot-bin ~/Vek280BOOT.BIN \
-  --customer-elf ~/vek280.elf \
-  --com0-seconds 30 \
-  --keep-alive
-
-# Direct host targeting (skip cluster-ping lookup)
-aiedbg-deploy --host muscaria18 \
+aiedbg-deploy --board vek280-5 \
   --boot-bin ~/Vek280BOOT.BIN \
   --customer-elf ~/vek280.elf \
   --com0-seconds 30 \
@@ -61,13 +41,11 @@ aiedbg-deploy --host muscaria18 \
 ## Debug Setup
 
 ### Method 1: TCP Debug Server (Recommended)
-
 ```bash
 # Debug server and proxy setup
 aiedbg-setup --board vek280-4       # By board name
-aiedbg-setup --host muscaria18      # By farm host directly
 
-# Use commands (work automatically)
+# Use commands
 aiedbg scan cores                   # Core status survey
 aiedbg scan dma                     # DMA status survey
 aiedbg tile list                    # Device geometry
@@ -78,50 +56,42 @@ aieshow dma                         # Live DMA status grid
 
 ### Method 2: XSDB/JTAG
 
-```bash
-aiedbg-setup --board vek280-4 --mode xsdb     # Setup XSDB mode
-
-# Source Vitis and set target
-source /proj/xbuilds/<vitis_version>/installs/lin64/Vitis/<version>/settings64.sh
-export AIEDBG_TARGET=xsdb://HOST:3121
-
-# Use commands
-aiedbg scan cores                   # Core status survey
-aiedbg scan dma                     # DMA status survey
-aiedbg tile list                    # Device geometry
-aiedbg reg read 0 3 0x32004         # Register read
-aiedbg mem read 25 5 0x0 16         # Memory read
-aiedbg --device-type vck190 scan cores  # Different device
-aiedbg -d pal scan cores            # Palmyra board
-```
-
-## Target Options
+board: hw_server -stcp:0.0.0.0:3121 &
+remote xsdb: connect -url TCP:10.23.224.213:3121
 
 ```bash
-# Environment variable
-export AIEDBG_TARGET=baremetal://HOST:5555
-export AIEDBG_TARGET=xsdb://HOST:3121
+# Start hw_server on farm host
+ssh chanterelle19  # farm host for target board
+/opt/systest/common/bin/systest-client
+xsdb
+xsdb% hw_server -stcp:0.0.0.0:3121 &
+# Keep this session open
 
-# Direct specification
-aiedbg -t baremetal://HOST:5555 scan cores
-aieshow -t xsdb://HOST:3121 dma
+# Setup environment and connect
+source /proj/xbuilds/2026.1_daily_latest/installs/lin64/2026.1/Vitis/settings64.sh
+export AIEDBG_TARGET=xsdb://chanterelle19:3121
 ```
 
-## JSON Output
-
+#### Commands
 ```bash
-aiedbg --json scan cores            # JSON core survey
-aiedbg --json scan dma              # JSON DMA survey
-aiedbg --json tile list             # JSON device geometry
-```
 
-## HW_SERVER and XSDB
+# Use commands with device type
+aiedbg -d vek280 tile list           # Device geometry (38x11)
+aiedbg -d vek280 scan cores          # Core status survey
+aiedbg -d vek280 scan dma            # DMA status survey
+aiedbg -d vek280 reg read 0 3 0x32004 # Register read by tile coordinates
+aiedbg -d vek280 reg write 0 3 0x32000 1 # Register write by tile coordinates
+aiedbg -d vek280 reg read-mmio 0x20000332004 # Register read by full MMIO address
+aiedbg -d vek280 reg write-mmio 0x20000332000 1 # Register write by full MMIO address
+aiedbg -d vek280 mem read 25 5 0x0 16 # Memory read (up to 256 words)
 
-- board
-```
-hw_server -stcp:0.0.0.0:3121 &
-```
-- remote xsdb
-```
-connect -url TCP:10.23.224.213:3121
+# Real-time visualization
+aieshow -d vek280 cores              # Live core status grid
+aieshow -d vek280 dma                # Live DMA status grid
+aieshow -d vek280 cores -i 2         # Custom refresh interval (2 seconds)
+
+# Other device types
+aiedbg -d vck190 scan cores          # VCK190 support (50x9)
+aiedbg -d vek385 scan cores          # VEK385 support (38x7)
+aiedbg -d pal scan cores             # Palmyra board (12x7)
 ```
