@@ -120,7 +120,11 @@ def run_deploy(args: argparse.Namespace) -> int:
         return 2
 
     if not hasattr(args, "board_type") or not str(getattr(args, "board_type", "")).strip():
-        args.board_type = "vek280"
+        # Extract device type from board name (e.g., vek280-5 -> vek280)
+        if args.board and "-" in args.board:
+            args.board_type = args.board.split("-")[0].lower()
+        else:
+            args.board_type = "vek280"  # fallback only
 
     host_mode = bool(getattr(args, "host", None))
     if host_mode and args.board.strip():
@@ -289,13 +293,13 @@ def main() -> int:
     )
     p.add_argument(
         "--board-type",
-        default="vek280",
-        help="Board type for cluster-ping when resolving farm host (default: vek280)",
+        default=None,
+        help="Board type for cluster-ping when resolving farm host (auto-detected from board name)",
     )
     p.add_argument(
         "--board",
         default="",
-        help="Systest board name (e.g. vek280-4). Used to resolve farm host for SSH checks when not passed explicitly.",
+        help="Systest board name (e.g. vek280-4, vek385-12). Used to resolve farm host for SSH checks when not passed explicitly.",
     )
     p.add_argument(
         "--host",

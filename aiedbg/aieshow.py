@@ -561,9 +561,9 @@ def main() -> int:
         "-d",
         "--device",
         dest="device_type",
-        default="vek280",
+        default=None,  # Device type auto-detected from board name or user can specify
         choices=_device_choices,
-        help=f"device type (choices: {', '.join(_device_choices)}; default: vek280)",
+        help=f"device type (choices: {', '.join(_device_choices)}; auto-detected from board name if not specified)",
     )
     parser.add_argument(
         "--device-type",

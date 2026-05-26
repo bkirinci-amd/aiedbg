@@ -2028,6 +2028,39 @@ def main():
         )
         child.logfile_read = sys.stdout
         child.sendline("/opt/systest/common/bin/systest-client")
+        print("[Step 1] systest-client started, waiting for initialization...", flush=True)
+        time.sleep(3)  # Wait for systest-client to initialize
+
+        # Check if systest-client auto-connected or if we need to send a connect command
+        # Try to auto-discover and connect to an available board on this host
+        try:
+            import subprocess
+            result = subprocess.run(['/proj/systest/bin/cluster-ping', 'vek280'], capture_output=True, text=True, timeout=5)
+            if result.returncode == 0:
+                host = args.host.strip()
+                board_found = None
+                for line in result.stdout.split('\n'):
+                    if host in line and 'ok' in line:
+                        parts = line.split()
+                        if parts:
+                            board_found = parts[0]
+                            break
+
+                if board_found:
+                    print(f"[Step 1] Attempting to connect to available board: {board_found}", flush=True)
+                    child.sendline(f"connect {board_found}")
+                else:
+                    print(f"[Step 1] No available boards on {host}, trying generic approach", flush=True)
+                    child.sendline("list")
+                    time.sleep(1)
+                    child.sendline("connect vek280")
+            else:
+                print("[Step 1] Board discovery unavailable, trying default connection", flush=True)
+                child.sendline("connect vek280")
+        except Exception as e:
+            print(f"[Step 1] Discovery failed ({e}), trying default connection", flush=True)
+            child.sendline("connect vek280")
+
         # Phase 1: match any Systest prompt to discover the board name
         generic_prompt = r'\[([^\]]+)\]\s*Systest[#>]'
         _systest_fail = r'(Systest server exiting|exception during initialization|ERROR: Systest)'

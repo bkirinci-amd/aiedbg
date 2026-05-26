@@ -7,7 +7,7 @@ Backends:
 Usage::
 
     aiedbg [--json] [-t baremetal://HOST[:PORT]] {tile,scan,reg,mem} ...
-    aiedbg [--json] [-t xsdb://HOST[:PORT]] [--device-type vek280] {tile,scan,reg,mem} ...
+    aiedbg [--json] [-t xsdb://HOST[:PORT]] [--device-type DEVICE] {tile,scan,reg,mem} ...
     # Or ``--host`` on each subcommand (placement rules in docs).
 
 Farm XSDB / BOOT / ELF load is *not* here — use ``aiedbg-deploy`` (README.md): reproduce with ``--boot-bin`` +
@@ -67,56 +67,58 @@ def _add_host_port(p: argparse.ArgumentParser) -> None:
 
 
 def _auto_discover_board() -> tuple[str, int] | None:
-    """Auto-discover active VEK280 board and farm host using cluster-ping."""
+    """Auto-discover active board and farm host using cluster-ping for all device types."""
+    from aiedbg.device_config import DEVICE_CONFIGS
 
-    # Get list of VEK280 boards from cluster-ping
-    try:
-        cluster_cmd = ["/proj/systest/bin/cluster-ping", "vek280"]
-        result = subprocess.run(cluster_cmd, capture_output=True, text=True, timeout=10)
+    # Try all supported device types
+    for device_type in DEVICE_CONFIGS.keys():
+        try:
+            cluster_cmd = ["/proj/systest/bin/cluster-ping", device_type]
+            result = subprocess.run(cluster_cmd, capture_output=True, text=True, timeout=10)
 
-        if result.returncode != 0:
-            return None
+            if result.returncode != 0:
+                continue  # Try next device type
 
-        # Parse cluster-ping output to find boards with active users
-        user_boards = []     # Boards currently in use by sdas
-        recent_boards = []   # Boards recently used by sdas (muscaria18 farm host)
-        available_boards = []  # Available boards
+            # Parse cluster-ping output to find boards with active users
+            current_user = os.getenv('USER', 'unknown')
+            user_boards = []     # Boards currently in use by current user
+            recent_boards = []   # Boards recently used by current user (muscaria18 farm host)
+            available_boards = []  # Available boards
 
-        for line in result.stdout.splitlines():
-            line = line.strip()
-            if not line or 'hostname' in line or 'vek280' not in line:
-                continue  # Skip header and empty lines
+            for line in result.stdout.splitlines():
+                line = line.strip()
+                if not line or 'hostname' in line or device_type not in line:
+                    continue  # Skip header and empty lines
 
-            parts = line.split()
-            if len(parts) >= 3:
-                board_name = parts[0]  # e.g., vek280-4
-                farm_host = parts[1]   # e.g., muscaria18
-                status_info = ' '.join(parts[2:])  # Everything after farm host
+                parts = line.split()
+                if len(parts) >= 3:
+                    board_name = parts[0]  # e.g., vek385-2, vek280-4
+                    farm_host = parts[1]   # e.g., muscaria18
+                    status_info = ' '.join(parts[2:])  # Everything after farm host
 
-                # Priority 1: Boards currently in use by sdas
-                if 'sdas' in status_info:
-                    user_boards.append((board_name, farm_host))
-                # Priority 2: Boards on muscaria18 (where you've been working)
-                elif 'muscaria18' in farm_host and 'ok' in status_info:
-                    recent_boards.append((board_name, farm_host))
-                # Priority 3: Other available boards
-                elif 'ok' in status_info:
-                    available_boards.append((board_name, farm_host))
+                    # Priority 1: Boards currently in use by current user
+                    if current_user in status_info:
+                        user_boards.append((board_name, farm_host))
+                    # Priority 2: Boards on muscaria18 (where you've been working)
+                    elif 'muscaria18' in farm_host and 'ok' in status_info:
+                        recent_boards.append((board_name, farm_host))
+                    # Priority 3: Other available boards
+                    elif 'ok' in status_info:
+                        available_boards.append((board_name, farm_host))
 
-        # Try boards in priority order
-        all_candidates = user_boards + recent_boards + available_boards
+            # Try boards in priority order for this device type
+            all_candidates = user_boards + recent_boards + available_boards
 
-        # Try candidates in priority order
-        for board_name, farm_host in all_candidates:
-            if _test_proxy_connection(farm_host, 15555):
-                print(f"Auto-discovered active board: {board_name} on {farm_host}:15555")
-                return farm_host, 15555
+            # Try candidates in priority order
+            for board_name, farm_host in all_candidates:
+                if _test_proxy_connection(farm_host, 15555):
+                    print(f"Auto-discovered active board: {board_name} on {farm_host}:15555")
+                    return farm_host, 15555
 
-    except (subprocess.TimeoutExpired, FileNotFoundError, Exception):
-        # cluster-ping not available or failed
-        pass
+        except (subprocess.TimeoutExpired, FileNotFoundError, Exception):
+            continue  # Try next device type
 
-    return None
+    return None  # No boards found for any device type
 
 
 def _test_proxy_connection(host: str, port: int, timeout: float = 2.0) -> bool:
@@ -163,7 +165,7 @@ def _resolve_endpoint(args: argparse.Namespace) -> tuple[str, str, int]:
         print(f"Using proxy: {host}:{port}")
         return "baremetal", host, port
 
-    # Auto-discovery: find active VEK280 board and farm host
+    # Auto-discovery: find active board and farm host
     discovered = _auto_discover_board()
     if discovered:
         return "baremetal", discovered[0], discovered[1]
@@ -235,7 +237,7 @@ def _cmd_scan_dma_baremetal(
     tiles: list[dict],
     *,
     as_json: bool,
-    device_type: str = "vek280",
+    device_type: str,
 ) -> None:
     """Read memory-module event_status0–3 for each AIE tile and decode DMA events."""
     from aiedbg.dma_status import (
@@ -397,7 +399,10 @@ def _cmd_reg_lookup(args: argparse.Namespace) -> int:
     """Handle ``reg lookup <scope> <register>`` (offline, no backend)."""
     from aiedbg.regaddr import addr as reg_addr
 
-    device = getattr(args, "device_type", "vek280")
+    device = args.device_type
+    if not device:
+        print("aiedbg: device type required for register lookup (use --device)", file=sys.stderr)
+        return 1
     cfg = DEVICE_CONFIGS.get(device)
     if cfg is None or cfg.get("reg_dir") is None:
         print(
@@ -452,7 +457,10 @@ def _run_xsdb(args: argparse.Namespace, host: str, port: int) -> int:
     """Execute the requested command using the XSDB backend."""
     from aiedbg.xsdb_backend import XsdbBackend, XsdbError
 
-    device_type = getattr(args, "device_type", "vek280")
+    device_type = args.device_type
+    if not device_type:
+        print("aiedbg: device type required for XSDB backend (use --device)", file=sys.stderr)
+        return 1
     with XsdbBackend(host, port, device_type=device_type) as be:
         if args.command == "tile" and args.tile_action == "list":
             info = be.get_device_info()
@@ -632,9 +640,9 @@ Connection:
         "-d",
         "--device",
         dest="device_type",
-        default="vek280",
+        default=None,
         choices=_device_choices,
-        help=f"device type (choices: {', '.join(_device_choices)}; default: vek280)",
+        help=f"device type (choices: {', '.join(_device_choices)}; required for XSDB backend)",
     )
     # Hidden backward-compat alias: --device-type still works
     root.add_argument(

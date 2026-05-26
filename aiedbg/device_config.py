@@ -21,3 +21,18 @@ DEVICE_CONFIGS: dict[str, dict] = {
 def get_core_status_offset(device: str) -> int:
     """Return the core_status tile-relative register offset for *device*."""
     return DEVICE_CONFIGS[device]["core_status_offset"]
+
+
+def extract_device_type_from_board(board_name: str) -> str:
+    """Extract device type from board name (e.g., 'vek385-2' -> 'vek385')."""
+    if not board_name:
+        raise ValueError("Board name cannot be empty")
+
+    # Extract the device type prefix (everything before the first dash)
+    device_type = board_name.split('-')[0].lower()
+
+    if device_type not in DEVICE_CONFIGS:
+        supported = ", ".join(sorted(DEVICE_CONFIGS.keys()))
+        raise ValueError(f"Unsupported device type '{device_type}' from board '{board_name}'. Supported: {supported}")
+
+    return device_type

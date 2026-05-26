@@ -144,7 +144,7 @@ def _setup_xsdb_mode(farm_host):
 
 def main():
     parser = argparse.ArgumentParser(description="Debug setup: proxy + debug server + network verification")
-    parser.add_argument("--board", default=None, help="Board name (e.g., vek280-4)")
+    parser.add_argument("--board", default=None, help="Board name (e.g., vek280-4, vek385-12)")
     parser.add_argument(
         "--host",
         default=None,
@@ -186,22 +186,33 @@ def main():
     else:
         print_step("Resolving Farm Host")
 
-        cluster_cmd = ["/proj/systest/bin/cluster-ping", "vek280"]
+        # Extract board type from board name (e.g., "vek385-2" -> "vek385")
+        board_type = board_name.split('-')[0] if '-' in board_name else board_name
+        cluster_cmd = ["/proj/systest/bin/cluster-ping", board_type]
         _info(f"Looking up farm host for board '{board_name}'...")
+        _info(f"Running: {' '.join(cluster_cmd)}")
 
         try:
+            _info(f"Executing cluster-ping for board type '{board_type}'...")
             result = subprocess.run(cluster_cmd, capture_output=True, text=True, timeout=60)
+            _info(f"cluster-ping completed with return code: {result.returncode}")
 
             farm_host = None
+            _info(f"Searching for '{board_name}' in cluster-ping output...")
             for line in result.stdout.splitlines():
                 if line.strip().startswith(board_name):
                     parts = line.strip().split()
                     if len(parts) >= 2:
                         farm_host = parts[1]
+                        _info(f"Found match: {line.strip()}")
                         break
 
             if not farm_host:
                 _info(f"ERROR: Board {board_name} not found")
+                _info("Available boards:")
+                for line in result.stdout.splitlines():
+                    if board_type in line:
+                        _info(f"  {line.strip()}")
                 sys.exit(1)
 
             _info(f"Found board {board_name} on farm host: {farm_host}")
