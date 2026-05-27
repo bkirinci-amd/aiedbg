@@ -1430,8 +1430,8 @@ Examples:
              'ssh HOST then runs systest-client; board name is parsed from the Systest prompt. '
              'Mutually exclusive with --board.',
     )
-    board_group.add_argument('--board-type', default="vek280",
-                            help='Board type for cluster-ping (default: %(default)s)')
+    board_group.add_argument('--board-type', default=None,
+                            help='Board type for cluster-ping (auto-detected from board name if not specified)')
     board_group.add_argument('--device-rev', default="",
                             help='Device revision filter for cluster-ping')
     board_group.add_argument(
@@ -1566,6 +1566,12 @@ Examples:
                                help='Verbose output')
 
     parsed = parser.parse_args(args)
+
+    # Extract device type from board name if not specified
+    if parsed.board_type is None and parsed.board:
+        # Extract device type from board name (e.g., 'vek385-2' -> 'vek385')
+        parsed.board_type = parsed.board.split('-')[0].lower() if '-' in parsed.board else parsed.board.lower()
+
     if parsed.xsdb_predow is None:
         parsed.xsdb_predow = []
 
@@ -2028,6 +2034,39 @@ def main():
         )
         child.logfile_read = sys.stdout
         child.sendline("/opt/systest/common/bin/systest-client")
+        print("[Step 1] systest-client started, waiting for initialization...", flush=True)
+        time.sleep(3)  # Wait for systest-client to initialize
+
+        # Check if systest-client auto-connected or if we need to send a connect command
+        # Try to auto-discover and connect to an available board on this host
+        try:
+            import subprocess
+            result = subprocess.run(['/proj/systest/bin/cluster-ping', 'vek280'], capture_output=True, text=True, timeout=5)
+            if result.returncode == 0:
+                host = args.host.strip()
+                board_found = None
+                for line in result.stdout.split('\n'):
+                    if host in line and 'ok' in line:
+                        parts = line.split()
+                        if parts:
+                            board_found = parts[0]
+                            break
+
+                if board_found:
+                    print(f"[Step 1] Attempting to connect to available board: {board_found}", flush=True)
+                    child.sendline(f"connect {board_found}")
+                else:
+                    print(f"[Step 1] No available boards on {host}, trying generic approach", flush=True)
+                    child.sendline("list")
+                    time.sleep(1)
+                    child.sendline("connect vek280")
+            else:
+                print("[Step 1] Board discovery unavailable, trying default connection", flush=True)
+                child.sendline("connect vek280")
+        except Exception as e:
+            print(f"[Step 1] Discovery failed ({e}), trying default connection", flush=True)
+            child.sendline("connect vek280")
+
         # Phase 1: match any Systest prompt to discover the board name
         generic_prompt = r'\[([^\]]+)\]\s*Systest[#>]'
         _systest_fail = r'(Systest server exiting|exception during initialization|ERROR: Systest)'

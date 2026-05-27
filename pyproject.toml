@@ -42,6 +42,7 @@ dev = ["pytest>=7.0", "black", "mypy", "flake8"]
 aiedbg = "aiedbg.__main__:main"
 aiedbg-deploy = "aiedbg.unified_deploy:main"
 aiedbg-setup = "aiedbg.setup_debug:main"
+aieshow = "aiedbg.aieshow:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["aiedbg"]
@@ -62,10 +63,13 @@ exclude = [
 # C/Python TCP forwarders (farm proxy); not under ``aiedbg/`` package dir — ship explicitly.
 "proxy/__init__.py" = "proxy/__init__.py"
 "proxy/proxy.c" = "proxy/proxy.c"
+# Device register JSON definitions
+"device/aie2ps" = "device/aie2ps"
 
 [tool.hatch.build.targets.sdist]
 include = [
     "aiedbg/",
+    "device/",
     "scripts/",
     "clients/",
     "proxy/",

@@ -1,11 +1,14 @@
-"""Host TCP CLI for the baremetal AIE debug server (lwIP :5555).
+"""CLI for AIE debug: baremetal TCP server or XSDB/hw_server backend.
 
-Purpose: After the board runs ``resnet_debug_server_dual_apu.elf`` on an APU core, this module
-implements ``aiedbg`` / ``python3 -m aiedbg`` — tile list, scan cores, reg/mem read-write over
-the binary protocol (see ``aiedbg/baremetal.py`` and ``binary_protocol.h``).
+Backends:
+  - ``baremetal://HOST[:PORT]`` — TCP debug server on the board (default port 5555)
+  - ``xsdb://HOST[:PORT]``     — XSDB over JTAG via hw_server (default port 3121, no ELF needed)
 
-Usage: ``aiedbg [--json] [-t baremetal://HOST[:PORT]] {tile,scan,reg,mem} ...``
-       Or ``--host`` on each subcommand (placement rules in docs).
+Usage::
+
+    aiedbg [--json] [-t baremetal://HOST[:PORT]] {tile,scan,reg,mem} ...
+    aiedbg [--json] [-t xsdb://HOST[:PORT]] [--device-type DEVICE] {tile,scan,reg,mem} ...
+    # Or ``--host`` on each subcommand (placement rules in docs).
 
 Farm XSDB / BOOT / ELF load is *not* here — use ``aiedbg-deploy`` (README.md): reproduce with ``--boot-bin`` +
 ``--customer-elf``; attach TCP debug server with ``--board`` alone; customer-only is ``aiedbg-deploy --customer-only``
@@ -28,6 +31,7 @@ import sys
 from aiedbg.baremetal import (
     DeviceInfo,
     ProtocolError,
+    decompose_mmio_addr,
     get_device_info,
     parse_baremetal_target,
     read_mem,
@@ -42,6 +46,7 @@ from aiedbg.core_status import (
     flags_from_core_status,
     summarize_core_status,
 )
+from aiedbg.device_config import DEVICE_CONFIGS, get_core_status_offset
 from aiedbg.tile_map import enumerate_tiles
 
 _KIND_LABEL = {"shim": "Shim", "memtile": "MemTile", "aie": "AIE", "unknown": "Unknown"}
@@ -56,62 +61,116 @@ def _int0(s: str) -> int:
     return int(s, 0)
 
 
+def _resolve_register_address(col: int, row: int, addr_or_name: str, device_type: str | None) -> tuple[int, str | None]:
+    """Resolve register address from numeric value or name.
+
+    Args:
+        col: Tile column
+        row: Tile row
+        addr_or_name: Either hex/decimal address string or register name
+        device_type: Device type for named register lookup
+
+    Returns:
+        tuple of (resolved_address, event_decode_module_type)
+        event_decode_module_type is None for numeric addresses
+    """
+    # Try to parse as numeric address first
+    try:
+        addr = int(addr_or_name, 0)
+        return addr, None
+    except ValueError:
+        pass
+
+    # Handle named register lookup
+    if not device_type:
+        raise ValueError("Device type required for named register lookup (use -d/--device)")
+
+    from aiedbg.device_config import DEVICE_CONFIGS
+    cfg = DEVICE_CONFIGS.get(device_type)
+    if cfg is None or cfg.get("reg_dir") is None:
+        raise ValueError(f"Device {device_type} has no register definitions; use a device with reg_dir (e.g. vek385, pal)")
+
+    from aiedbg.regaddr import faddr
+    try:
+        result = faddr(device_type, col, row, addr_or_name)
+        if result is None:
+            raise ValueError(f"No register matches found for '{addr_or_name}' in tile ({col},{row})")
+
+        # Determine module type for event decoding
+        module_name = result["module"].lower()
+        if "memory" in module_name:
+            event_decode_type = "coremem"
+        elif "core" in module_name:
+            event_decode_type = "core"
+        elif "shim" in module_name:
+            event_decode_type = "shim"
+        else:
+            event_decode_type = None
+
+        return int(result["offset"], 16), event_decode_type
+
+    except Exception as e:
+        raise ValueError(f"Named register lookup failed: {e}")
+
+
 def _add_host_port(p: argparse.ArgumentParser) -> None:
     p.add_argument("--host", default=None, help="board IP (if no --target / AIEDBG_TARGET)")
     p.add_argument("--port", type=int, default=5555)
 
 
 def _auto_discover_board() -> tuple[str, int] | None:
-    """Auto-discover active VEK280 board and farm host using cluster-ping."""
+    """Auto-discover active board and farm host using cluster-ping for all device types."""
+    from aiedbg.device_config import DEVICE_CONFIGS
 
-    # Get list of VEK280 boards from cluster-ping
-    try:
-        cluster_cmd = ["/proj/systest/bin/cluster-ping", "vek280"]
-        result = subprocess.run(cluster_cmd, capture_output=True, text=True, timeout=10)
+    # Try all supported device types
+    for device_type in DEVICE_CONFIGS.keys():
+        try:
+            cluster_cmd = ["/proj/systest/bin/cluster-ping", device_type]
+            result = subprocess.run(cluster_cmd, capture_output=True, text=True, timeout=10)
 
-        if result.returncode != 0:
-            return None
+            if result.returncode != 0:
+                continue  # Try next device type
 
-        # Parse cluster-ping output to find boards with active users
-        user_boards = []     # Boards currently in use by sdas
-        recent_boards = []   # Boards recently used by sdas (muscaria18 farm host)
-        available_boards = []  # Available boards
+            # Parse cluster-ping output to find boards with active users
+            current_user = os.getenv('USER', 'unknown')
+            user_boards = []     # Boards currently in use by current user
+            recent_boards = []   # Boards recently used by current user (muscaria18 farm host)
+            available_boards = []  # Available boards
 
-        for line in result.stdout.splitlines():
-            line = line.strip()
-            if not line or 'hostname' in line or 'vek280' not in line:
-                continue  # Skip header and empty lines
+            for line in result.stdout.splitlines():
+                line = line.strip()
+                if not line or 'hostname' in line or device_type not in line:
+                    continue  # Skip header and empty lines
 
-            parts = line.split()
-            if len(parts) >= 3:
-                board_name = parts[0]  # e.g., vek280-4
-                farm_host = parts[1]   # e.g., muscaria18
-                status_info = ' '.join(parts[2:])  # Everything after farm host
+                parts = line.split()
+                if len(parts) >= 3:
+                    board_name = parts[0]  # e.g., vek385-2, vek280-4
+                    farm_host = parts[1]   # e.g., muscaria18
+                    status_info = ' '.join(parts[2:])  # Everything after farm host
 
-                # Priority 1: Boards currently in use by sdas
-                if 'sdas' in status_info:
-                    user_boards.append((board_name, farm_host))
-                # Priority 2: Boards on muscaria18 (where you've been working)
-                elif 'muscaria18' in farm_host and 'ok' in status_info:
-                    recent_boards.append((board_name, farm_host))
-                # Priority 3: Other available boards
-                elif 'ok' in status_info:
-                    available_boards.append((board_name, farm_host))
+                    # Priority 1: Boards currently in use by current user
+                    if current_user in status_info:
+                        user_boards.append((board_name, farm_host))
+                    # Priority 2: Boards on muscaria18 (where you've been working)
+                    elif 'muscaria18' in farm_host and 'ok' in status_info:
+                        recent_boards.append((board_name, farm_host))
+                    # Priority 3: Other available boards
+                    elif 'ok' in status_info:
+                        available_boards.append((board_name, farm_host))
 
-        # Try boards in priority order
-        all_candidates = user_boards + recent_boards + available_boards
+            # Try boards in priority order for this device type
+            all_candidates = user_boards + recent_boards + available_boards
 
-        # Try candidates in priority order
-        for board_name, farm_host in all_candidates:
-            if _test_proxy_connection(farm_host, 15555):
-                print(f"Auto-discovered active board: {board_name} on {farm_host}:15555")
-                return farm_host, 15555
+            # Try candidates in priority order
+            for board_name, farm_host in all_candidates:
+                if _test_proxy_connection(farm_host, 15555):
+                    print(f"Auto-discovered active board: {board_name} on {farm_host}:15555")
+                    return farm_host, 15555
 
-    except (subprocess.TimeoutExpired, FileNotFoundError, Exception):
-        # cluster-ping not available or failed
-        pass
+        except (subprocess.TimeoutExpired, FileNotFoundError, Exception):
+            continue  # Try next device type
 
-    return None
+    return None  # No boards found for any device type
 
 
 def _test_proxy_connection(host: str, port: int, timeout: float = 2.0) -> bool:
@@ -124,34 +183,54 @@ def _test_proxy_connection(host: str, port: int, timeout: float = 2.0) -> bool:
         return False
 
 
-def _resolve_endpoint(args: argparse.Namespace) -> tuple[str, int]:
+def _parse_xsdb_target(target: str) -> tuple[str, int]:
+    """Parse ``xsdb://host`` or ``xsdb://host:port``."""
+    prefix = "xsdb://"
+    if not target.lower().startswith(prefix):
+        raise ValueError(f"expected target starting with {prefix!r}, got {target!r}")
+    rest = target[len(prefix):]
+    if not rest:
+        raise ValueError("empty host in xsdb target URL")
+    if ":" in rest:
+        host, port_s = rest.rsplit(":", 1)
+        return host.strip(), int(port_s.strip())
+    return rest.strip(), 3121
+
+
+def _resolve_endpoint(args: argparse.Namespace) -> tuple[str, str, int]:
+    """Return ``(scheme, host, port)`` where *scheme* is ``"baremetal"`` or ``"xsdb"``."""
     target = args.target or os.environ.get("AIEDBG_TARGET")
     if target:
-        return parse_baremetal_target(target.strip())
+        target = target.strip()
+        if target.lower().startswith("xsdb://"):
+            host, port = _parse_xsdb_target(target)
+            return "xsdb", host, port
+        host, port = parse_baremetal_target(target)
+        return "baremetal", host, port
     if getattr(args, "host", None):
-        return args.host, int(args.port)
+        return "baremetal", args.host, int(args.port)
 
     # Environment variables (explicit proxy configuration)
     if os.environ.get('AIEDBG_PROXY_HOST'):
         host = os.environ.get('AIEDBG_PROXY_HOST')
         port = int(os.environ.get('AIEDBG_PROXY_PORT', '15555'))
         print(f"Using proxy: {host}:{port}")
-        return host, port
+        return "baremetal", host, port
 
-    # Auto-discovery: find active VEK280 board and farm host
+    # Auto-discovery: find active board and farm host
     discovered = _auto_discover_board()
     if discovered:
-        return discovered
+        return "baremetal", discovered[0], discovered[1]
 
     # Default fallback - direct board connection
-    return '10.10.70.10', 5555
+    return "baremetal", '10.10.70.10', 5555
 
 
-def _cmd_tile_list(info: DeviceInfo, tiles: list[dict], *, as_json: bool) -> None:
+def _cmd_tile_list(info: DeviceInfo, tiles: list[dict], *, as_json: bool, backend_name: str = "baremetal") -> None:
     if as_json:
         obj = {
             "command": "tile list",
-            "backend": "baremetal",
+            "backend": backend_name,
             "device": {
                 "num_rows": info.num_rows,
                 "num_cols": info.num_cols,
@@ -175,9 +254,10 @@ def _cmd_scan_cores(
     tiles: list[dict],
     *,
     as_json: bool,
+    core_status_offset: int = CORE_STATUS_OFFSET,
 ) -> None:
     aie_tiles = [t for t in tiles if t["kind"] == "aie"]
-    reqs = [(int(t["col"]), int(t["row"]), CORE_STATUS_OFFSET) for t in aie_tiles]
+    reqs = [(int(t["col"]), int(t["row"]), core_status_offset) for t in aie_tiles]
     timeout = max(120.0, 0.25 * len(reqs) + 10.0)
     values = read_regs_sequence(host, port, reqs, timeout=timeout)
     cores: list[dict] = []
@@ -195,7 +275,7 @@ def _cmd_scan_cores(
     if as_json:
         _json_print({"command": "scan cores", "cores": cores})
     else:
-        print(f"aie_cores={len(cores)} (core status @ tile offset 0x{CORE_STATUS_OFFSET:X})")
+        print(f"aie_cores={len(cores)} (core status @ tile offset 0x{core_status_offset:X})")
         for c in cores:
             print(
                 f"  tile({c['col']},{c['row']})  state={c['state']}  "
@@ -203,10 +283,397 @@ def _cmd_scan_cores(
             )
 
 
+def _cmd_scan_dma_baremetal(
+    host: str,
+    port: int,
+    tiles: list[dict],
+    *,
+    as_json: bool,
+    device_type: str,
+) -> None:
+    """Read memory-module event_status0–3 for each AIE tile and decode DMA events."""
+    from aiedbg.dma_status import (
+        CHANNEL_ORDER,
+        MEM_EVENT_STATUS_OFFSETS,
+        decode_tile_dma,
+    )
+
+    aie_tiles = [t for t in tiles if t["kind"] == "aie"]
+
+    # Build read requests: 4 event_status registers per tile
+    reqs: list[tuple[int, int, int]] = []
+    for t in aie_tiles:
+        col, row = int(t["col"]), int(t["row"])
+        for off in MEM_EVENT_STATUS_OFFSETS:
+            reqs.append((col, row, off))
+
+    timeout = max(120.0, 1.0 * len(reqs) + 10.0)  # 4x more registers than core scan
+    values = read_regs_sequence(host, port, reqs, timeout=timeout)
+
+    # Group results: 4 register values per tile
+    tile_results: list[dict] = []
+    for i, t in enumerate(aie_tiles):
+        col, row = int(t["col"]), int(t["row"])
+        regs = (values[i * 4], values[i * 4 + 1],
+                values[i * 4 + 2], values[i * 4 + 3])
+        channels = decode_tile_dma(regs)
+        entry: dict = {
+            "col": col,
+            "row": row,
+            "event_status": list(regs),
+            "event_status_hex": [f"0x{r:08X}" for r in regs],
+            "channels": channels,
+        }
+        tile_results.append(entry)
+
+    if as_json:
+        _json_print({"command": "scan dma", "device": device_type, "tiles": tile_results})
+    else:
+        print(f"aie_tiles={len(aie_tiles)}  (mem event_status0–3 per tile)")
+        for tr in tile_results:
+            print(f"  tile({tr['col']},{tr['row']})  "
+                  f"evt=[{', '.join(tr['event_status_hex'])}]")
+            for ch in CHANNEL_ORDER:
+                info = tr["channels"][ch]
+                evts = ", ".join(info["active_events"]) if info["active_events"] else "none"
+                print(f"    {ch}: {info['state']:8s}  events: {evts}")
+
+
+def _cmd_scan_dma_xsdb(
+    backend: object,
+    tiles: list[dict],
+    *,
+    as_json: bool,
+    device_type: str = "pal",
+) -> None:
+    """Read event_status0–3 for each AIE tile (mem module) and shim tile (PL module) and decode DMA events."""
+    from aiedbg.dma_status import (
+        CHANNEL_ORDER,
+        DMA_STATUS_OFFSETS,
+        MEM_EVENT_STATUS_OFFSETS,
+        SHIM_DMA_STATUS_OFFSETS,
+        SHIM_EVENT_STATUS_OFFSETS,
+        decode_aie_channel_status,
+        decode_shim_channel_status,
+        decode_shim_tile_dma,
+        decode_tile_dma,
+    )
+
+    aie_tiles = [t for t in tiles if t["kind"] == "aie"]
+    shim_tiles = [t for t in tiles if t["kind"] == "shim"]
+
+    # Build read requests: 4 event_status + 4 DMA status registers per tile
+    reqs: list[tuple[int, int, int]] = []
+    for t in aie_tiles:
+        col, row = int(t["col"]), int(t["row"])
+        for off in MEM_EVENT_STATUS_OFFSETS:
+            reqs.append((col, row, off))
+        for off in DMA_STATUS_OFFSETS:
+            reqs.append((col, row, off))
+    aie_req_count = len(reqs)
+
+    for t in shim_tiles:
+        col, row = int(t["col"]), int(t["row"])
+        for off in SHIM_EVENT_STATUS_OFFSETS:
+            reqs.append((col, row, off))
+        for off in SHIM_DMA_STATUS_OFFSETS:
+            reqs.append((col, row, off))
+
+    values = backend.read_regs_sequence(reqs)  # type: ignore[attr-defined]
+
+    # Group AIE results: 8 register values per tile (4 event + 4 status)
+    tile_results: list[dict] = []
+    for i, t in enumerate(aie_tiles):
+        col, row = int(t["col"]), int(t["row"])
+        base = i * 8
+        evt_regs = (values[base], values[base + 1],
+                    values[base + 2], values[base + 3])
+        sta_regs = (values[base + 4], values[base + 5],
+                    values[base + 6], values[base + 7])
+        channels = decode_tile_dma(evt_regs)
+        for ch_idx, ch in enumerate(CHANNEL_ORDER):
+            channels[ch]["dma_status"] = decode_aie_channel_status(ch, sta_regs[ch_idx])
+        entry: dict = {
+            "col": col,
+            "row": row,
+            "tile_type": "aie",
+            "event_status": list(evt_regs),
+            "event_status_hex": [f"0x{r:08X}" for r in evt_regs],
+            "channels": channels,
+        }
+        tile_results.append(entry)
+
+    # Group shim results: 8 register values per tile (4 event + 4 status)
+    for i, t in enumerate(shim_tiles):
+        col, row = int(t["col"]), int(t["row"])
+        base = aie_req_count + i * 8
+        evt_regs = (values[base], values[base + 1],
+                    values[base + 2], values[base + 3])
+        sta_regs = (values[base + 4], values[base + 5],
+                    values[base + 6], values[base + 7])
+        channels = decode_shim_tile_dma(evt_regs)
+        for ch_idx, ch in enumerate(CHANNEL_ORDER):
+            channels[ch]["dma_status"] = decode_shim_channel_status(ch, sta_regs[ch_idx])
+        entry = {
+            "col": col,
+            "row": row,
+            "tile_type": "shim",
+            "event_status": list(evt_regs),
+            "event_status_hex": [f"0x{r:08X}" for r in evt_regs],
+            "channels": channels,
+        }
+        tile_results.append(entry)
+
+    if as_json:
+        _json_print({"command": "scan dma", "device": device_type, "tiles": tile_results})
+    else:
+        print(f"aie_tiles={len(aie_tiles)} shim_tiles={len(shim_tiles)}  (event_status0–3 + dma_status per tile)")
+        for tr in tile_results:
+            ttype = tr.get("tile_type", "aie")
+            label = "shim" if ttype == "shim" else "tile"
+            print(f"  {label}({tr['col']},{tr['row']})  "
+                  f"evt=[{', '.join(tr['event_status_hex'])}]")
+            for ch in CHANNEL_ORDER:
+                info = tr["channels"][ch]
+                evts = ", ".join(info["active_events"]) if info["active_events"] else "none"
+                ds = info.get("dma_status", {})
+                status_str = ""
+                if ds:
+                    flds = ds.get("fields", {})
+                    status_str = (f"  status={ds.get('value_hex', '?')}"
+                                  f" running={flds.get('Channel_Running', '?')}"
+                                  f" qsz={flds.get('Task_Queue_Size', '?')}"
+                                  f" curBD={flds.get('Cur_BD', '?')}")
+                print(f"    {ch}: {info['state']:8s}  events: {evts}{status_str}")
+
+
+def _cmd_reg_lookup(args: argparse.Namespace) -> int:
+    """Handle ``reg lookup <scope> <register>`` (offline, no backend)."""
+    from aiedbg.regaddr import addr as reg_addr
+
+    device = args.device_type
+    if not device:
+        print("aiedbg: device type required for register lookup (use --device)", file=sys.stderr)
+        return 1
+    cfg = DEVICE_CONFIGS.get(device)
+    if cfg is None or cfg.get("reg_dir") is None:
+        print(
+            f"aiedbg: device {device!r} has no register definitions; "
+            f"use a device with reg_dir (e.g. pal)",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        result = reg_addr(device, args.scope, args.register)
+    except ValueError as e:
+        print(f"aiedbg: {e}", file=sys.stderr)
+        return 1
+
+    if result is None:
+        if args.json:
+            _json_print({"command": "reg lookup", "device": device, "matches": []})
+        else:
+            print(f"no matches for scope={args.scope!r} register={args.register!r}")
+        return 1
+
+    if args.json:
+        _json_print({
+            "command": "reg lookup",
+            "device": device,
+            "scope": args.scope,
+            "query": args.register,
+            "best": {
+                "module": result["module"],
+                "register": result["register"],
+                "offset": result["offset"],
+                "score": result["score"],
+            },
+            "matches": result["all_matches"],
+        })
+    else:
+        best = result
+        print(f"best: {best['module']}  {best['register']}  {best['offset']}  (score={best['score']})")
+        matches = result["all_matches"]
+        if len(matches) > 1:
+            print(f"\nall matches ({len(matches)}):")
+            for m in matches[:15]:
+                marker = " <--" if m["register"] == best["register"] and m["module"] == best["module"] else ""
+                print(f"  {m['module']:30s}  {m['register']:45s}  {m['offset']:12s}  score={m['score']}{marker}")
+            if len(matches) > 15:
+                print(f"  ... and {len(matches) - 15} more")
+    return 0
+
+
+def _run_xsdb(args: argparse.Namespace, host: str, port: int) -> int:
+    """Execute the requested command using the XSDB backend."""
+    from aiedbg.xsdb_backend import XsdbBackend, XsdbError
+
+    device_type = args.device_type
+    if not device_type:
+        print("aiedbg: device type required for XSDB backend (use --device)", file=sys.stderr)
+        return 1
+    with XsdbBackend(host, port, device_type=device_type) as be:
+        if args.command == "tile" and args.tile_action == "list":
+            info = be.get_device_info()
+            tiles = enumerate_tiles(info.num_cols, info.num_rows)
+            _cmd_tile_list(info, tiles, as_json=args.json, backend_name="xsdb")
+            return 0
+        if args.command == "scan" and args.scan_action == "cores":
+            cs_offset = get_core_status_offset(device_type)
+            info = be.get_device_info()
+            tiles = enumerate_tiles(info.num_cols, info.num_rows)
+            aie_tiles = [t for t in tiles if t["kind"] == "aie"]
+            reqs = [(int(t["col"]), int(t["row"]), cs_offset) for t in aie_tiles]
+            values = be.read_regs_sequence(reqs)
+            cores: list[dict] = []
+            for t, reg in zip(aie_tiles, values):
+                summary = summarize_core_status(reg)
+                entry = {
+                    "col": int(t["col"]),
+                    "row": int(t["row"]),
+                    "state": summary,
+                    "core_status_reg": reg,
+                }
+                if args.json:
+                    entry["flags"] = flags_from_core_status(reg)
+                cores.append(entry)
+            if args.json:
+                _json_print({"command": "scan cores", "cores": cores})
+            else:
+                print(f"aie_cores={len(cores)} (core status @ tile offset 0x{cs_offset:X})")
+                for c in cores:
+                    print(
+                        f"  tile({c['col']},{c['row']})  state={c['state']}  "
+                        f"reg=0x{c['core_status_reg']:08x}"
+                    )
+            return 0
+        if args.command == "scan" and args.scan_action == "dma":
+            info = be.get_device_info()
+            tiles = enumerate_tiles(info.num_cols, info.num_rows)
+            _cmd_scan_dma_xsdb(be, tiles, as_json=args.json, device_type=device_type)
+            return 0
+        if args.command == "reg":
+            if args.reg_action == "read":
+                # Resolve named register if needed
+                resolved_addr, event_decode_type = _resolve_register_address(
+                    args.col, args.row, args.addr, device_type
+                )
+                v = be.read_reg(args.col, args.row, resolved_addr)
+
+                # Decode events if this is an event status register
+                event_info = None
+                addr_lower = args.addr.lower()
+                if event_decode_type and ("eventstatus" in addr_lower or "event_status" in addr_lower or "coremem" in addr_lower):
+                    from aiedbg.event_decoder import decode_event_status, format_event_status
+                    events = decode_event_status(event_decode_type, v)
+                    event_info = {
+                        "module_type": event_decode_type,
+                        "events": events,
+                        "formatted": format_event_status(event_decode_type, v, events)
+                    }
+
+                if args.json:
+                    output = {
+                        "command": "reg read",
+                        "col": args.col,
+                        "row": args.row,
+                        "addr": resolved_addr,
+                        "addr_hex": f"0x{resolved_addr:X}",
+                        "value": v,
+                        "value_hex": f"0x{v:08X}",
+                    }
+                    if isinstance(args.addr, str) and not args.addr.isdigit():
+                        output["register_name"] = args.addr
+                    if event_info:
+                        output["event_decode"] = event_info
+                    _json_print(output)
+                else:
+                    if event_info:
+                        print(event_info["formatted"])
+                        print(f"Raw value: 0x{v:08x}")
+                    else:
+                        print(f"0x{v:08x}")
+                return 0
+            if args.reg_action == "read-mmio":
+                col, row, off = decompose_mmio_addr(args.mmio_addr)
+                v = be.read_reg(col, row, off)
+                if args.json:
+                    _json_print(
+                        {
+                            "command": "reg read-mmio",
+                            "mmio": args.mmio_addr,
+                            "mmio_hex": f"0x{args.mmio_addr:X}",
+                            "value": v,
+                            "value_hex": f"0x{v:08X}",
+                        }
+                    )
+                else:
+                    print(f"0x{v:08x}")
+                return 0
+            if args.reg_action == "write":
+                v = be.write_reg(args.col, args.row, args.addr, args.value)
+                if args.json:
+                    _json_print(
+                        {
+                            "command": "reg write",
+                            "col": args.col,
+                            "row": args.row,
+                            "addr": args.addr,
+                            "addr_hex": f"0x{args.addr:X}",
+                            "written": args.value,
+                            "written_hex": f"0x{args.value:08X}",
+                            "readback": v,
+                            "readback_hex": f"0x{v:08X}",
+                        }
+                    )
+                else:
+                    print(f"readback=0x{v:08x}")
+                return 0
+            if args.reg_action == "write-mmio":
+                col, row, off = decompose_mmio_addr(args.mmio_addr)
+                v = be.write_reg(col, row, off, args.value)
+                if args.json:
+                    _json_print(
+                        {
+                            "command": "reg write-mmio",
+                            "mmio": args.mmio_addr,
+                            "mmio_hex": f"0x{args.mmio_addr:X}",
+                            "written": args.value,
+                            "written_hex": f"0x{args.value:08X}",
+                            "readback": v,
+                            "readback_hex": f"0x{v:08X}",
+                        }
+                    )
+                else:
+                    print(f"readback=0x{v:08x}")
+                return 0
+        if args.command == "mem" and args.mem_action == "read":
+            words = be.read_mem(args.col, args.row, args.addr, args.nwords)
+            if args.json:
+                _json_print(
+                    {
+                        "command": "mem read",
+                        "col": args.col,
+                        "row": args.row,
+                        "addr": args.addr,
+                        "addr_hex": f"0x{args.addr:X}",
+                        "nwords": len(words),
+                        "words": words,
+                        "words_hex": [f"0x{w:08X}" for w in words],
+                    }
+                )
+            else:
+                for i, w in enumerate(words):
+                    print(f"  [{i:3d}] 0x{w:08x}")
+            return 0
+    return 2
+
+
 def main() -> int:
     root = argparse.ArgumentParser(
         prog="aiedbg",
-        description="AIE hardware debugging via TCP connection to debug server on target board.",
+        description="AIE debug CLI: baremetal TCP or XSDB/hw_server backend.",
         epilog="""
 Available Commands:
   tile list                              Get AIE device geometry and tile layout
@@ -218,6 +685,8 @@ Available Commands:
   mem read COL ROW ADDR NWORDS           Read tile memory (up to 256 words)
 
 Examples:
+
+  python3 -m aiedbg -t xsdb://10.23.224.213 --json scan cores   # Via XSDB/JTAG
   python3 -m aiedbg --json tile list                    # Get device geometry (38x11 tiles on VEK280)
   python3 -m aiedbg --json scan cores                   # Survey all AIE core states (304 cores)
   python3 -m aiedbg --json reg read 0 3 0x32004         # Read core status register
@@ -240,7 +709,24 @@ Connection:
         "-t",
         "--target",
         default=None,
-        help="baremetal://HOST[:PORT] (default port 5555)",
+        help="baremetal://HOST[:PORT] or xsdb://HOST[:PORT]",
+    )
+    _device_choices = sorted(DEVICE_CONFIGS)
+    root.add_argument(
+        "-d",
+        "--device",
+        dest="device_type",
+        default=None,
+        choices=_device_choices,
+        help=f"device type (choices: {', '.join(_device_choices)}; required for XSDB backend)",
+    )
+    # Hidden backward-compat alias: --device-type still works
+    root.add_argument(
+        "--device-type",
+        dest="device_type",
+        default=argparse.SUPPRESS,
+        choices=_device_choices,
+        help=argparse.SUPPRESS,
     )
 
     sub = root.add_subparsers(dest="command", required=True)
@@ -249,9 +735,9 @@ Connection:
     _add_host_port(p_tl)
     p_tl.add_argument("tile_action", choices=["list"], help="get AIE device geometry and tile types")
 
-    p_sc = sub.add_parser("scan", help="Hardware survey: 'cores' reads status register (0x32004) from all AIE tiles")
+    p_sc = sub.add_parser("scan", help="Hardware survey: 'cores' reads status register; 'dma' reads DMA event status")
     _add_host_port(p_sc)
-    p_sc.add_argument("scan_action", choices=["cores"], help="read core status register on all AIE tiles")
+    p_sc.add_argument("scan_action", choices=["cores", "dma"], help="cores: core status; dma: DMA channel events")
 
     p_reg = sub.add_parser("reg", help="Register access: read/write/read-mmio/write-mmio (32-bit operations)")
     # --host/--port must appear on `reg` before the sub-action, e.g.
@@ -262,7 +748,7 @@ Connection:
     pr = reg_sub.add_parser("read", help="read register via tile coordinates")
     pr.add_argument("col", type=_int0, help="tile column (0-based)")
     pr.add_argument("row", type=_int0, help="tile row (0-based)")
-    pr.add_argument("addr", type=_int0, help="tile-relative register offset (e.g. 0x32004 for core status)")
+    pr.add_argument("addr", type=str, help="tile-relative register offset (e.g. 0x32004) or register name (e.g. eventstatus0)")
     prm = reg_sub.add_parser(
         "read-mmio",
         help="read register via full 64-bit MMIO address",
@@ -276,6 +762,12 @@ Connection:
     pwm = reg_sub.add_parser("write-mmio", help="write register via full 64-bit MMIO address")
     pwm.add_argument("mmio_addr", type=_int0, help="64-bit MMIO address")
     pwm.add_argument("value", type=_int0, help="32-bit value to write")
+    plookup = reg_sub.add_parser(
+        "lookup",
+        help="fuzzy register lookup (requires -d with a device that has register definitions)",
+    )
+    plookup.add_argument("scope", help="tile type or module name (shim, tile, mem, core, ...)")
+    plookup.add_argument("register", help="register name or substring (fuzzy matched)")
 
     p_mem = sub.add_parser("mem", help="Memory access: 'read' for tile memory inspection (up to 256 words)")
     _add_host_port(p_mem)
@@ -288,40 +780,104 @@ Connection:
 
     args = root.parse_args()
 
+    # ── reg lookup — offline, no backend connection needed ──
+    if args.command == "reg" and getattr(args, "reg_action", None) == "lookup":
+        return _cmd_reg_lookup(args)
+
     try:
-        host, port = _resolve_endpoint(args)
+        scheme, host, port = _resolve_endpoint(args)
     except ValueError as e:
         print(f"aiedbg: {e}", file=sys.stderr)
         return 2
 
+    # ── XSDB backend ──
+    if scheme == "xsdb":
+        from aiedbg.xsdb_backend import XsdbError
+        try:
+            return _run_xsdb(args, host, port)
+        except (XsdbError, OSError, ValueError) as e:
+            print(f"aiedbg: {e}", file=sys.stderr)
+            return 1
+
+    # ── Baremetal TCP backend (existing) ──
     try:
         if args.command == "tile" and args.tile_action == "list":
             info = get_device_info(host, port)
+            cfg = DEVICE_CONFIGS[args.device_type]
+            info = DeviceInfo(num_rows=cfg["rows"], num_cols=cfg["cols"], backend_id=info.backend_id)
             tiles = enumerate_tiles(info.num_cols, info.num_rows)
             _cmd_tile_list(info, tiles, as_json=args.json)
             return 0
         if args.command == "scan" and args.scan_action == "cores":
             info = get_device_info(host, port)
+            cfg = DEVICE_CONFIGS[args.device_type]
+            info = DeviceInfo(num_rows=cfg["rows"], num_cols=cfg["cols"], backend_id=info.backend_id)
             tiles = enumerate_tiles(info.num_cols, info.num_rows)
-            _cmd_scan_cores(host, port, tiles, as_json=args.json)
+            _cmd_scan_cores(
+                host, port, tiles, as_json=args.json,
+                core_status_offset=get_core_status_offset(args.device_type),
+            )
+            return 0
+        if args.command == "scan" and args.scan_action == "dma":
+            from aiedbg.dma_status import (
+                CHANNEL_ORDER,
+                DMA_STATUS_OFFSETS,
+                MEM_EVENT_STATUS_OFFSETS,
+                SHIM_DMA_STATUS_OFFSETS,
+                SHIM_EVENT_STATUS_OFFSETS,
+                decode_aie_channel_status,
+                decode_shim_channel_status,
+                decode_shim_tile_dma,
+                decode_tile_dma,
+            )
+
+            info = get_device_info(host, port)
+            cfg = DEVICE_CONFIGS[args.device_type]
+            info = DeviceInfo(num_rows=cfg["rows"], num_cols=cfg["cols"], backend_id=info.backend_id)
+            tiles = enumerate_tiles(info.num_cols, info.num_rows)
+            _cmd_scan_dma_baremetal(host, port, tiles, as_json=args.json, device_type=args.device_type)
             return 0
         if args.command == "reg":
             if args.reg_action == "read":
-                v = read_reg(host, port, args.col, args.row, args.addr)
+                # Resolve named register if needed
+                resolved_addr, event_decode_type = _resolve_register_address(
+                    args.col, args.row, args.addr, args.device_type
+                )
+                v = read_reg(host, port, args.col, args.row, resolved_addr)
+
+                # Decode events if this is an event status register
+                event_info = None
+                addr_lower = args.addr.lower()
+                if event_decode_type and ("eventstatus" in addr_lower or "event_status" in addr_lower or "coremem" in addr_lower):
+                    from aiedbg.event_decoder import decode_event_status, format_event_status
+                    events = decode_event_status(event_decode_type, v)
+                    event_info = {
+                        "module_type": event_decode_type,
+                        "events": events,
+                        "formatted": format_event_status(event_decode_type, v, events)
+                    }
+
                 if args.json:
-                    _json_print(
-                        {
-                            "command": "reg read",
-                            "col": args.col,
-                            "row": args.row,
-                            "addr": args.addr,
-                            "addr_hex": f"0x{args.addr:X}",
-                            "value": v,
-                            "value_hex": f"0x{v:08X}",
-                        }
-                    )
+                    output = {
+                        "command": "reg read",
+                        "col": args.col,
+                        "row": args.row,
+                        "addr": resolved_addr,
+                        "addr_hex": f"0x{resolved_addr:X}",
+                        "value": v,
+                        "value_hex": f"0x{v:08X}",
+                    }
+                    if isinstance(args.addr, str) and not args.addr.isdigit():
+                        output["register_name"] = args.addr
+                    if event_info:
+                        output["event_decode"] = event_info
+                    _json_print(output)
                 else:
-                    print(f"0x{v:08x}")
+                    if event_info:
+                        print(event_info["formatted"])
+                        print(f"Raw value: 0x{v:08x}")
+                    else:
+                        print(f"0x{v:08x}")
                 return 0
             if args.reg_action == "read-mmio":
                 v = read_reg_mmio(host, port, args.mmio_addr)

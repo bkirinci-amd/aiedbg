@@ -5,9 +5,9 @@ Purpose: ``--board``, ``--boot-bin``, and ``--customer-elf`` for reproduce-only,
 ``--board`` (same as ``clients/aie_debug_attach.py``).
 
 Usage:
-  aiedbg-deploy --board vek280-4 --boot-bin ~/b.BIN --customer-elf ~/app.elf
+  aiedbg-deploy --board DEVICE-N --boot-bin ~/b.BIN --customer-elf ~/app.elf
       → reproduce: BOOT + customer ELF only (then run ``aiedbg-deploy --board ...`` for TCP debug server).
-  aiedbg-deploy --customer-only --board vek280-4 --boot-bin ... --customer-elf ...
+  aiedbg-deploy --customer-only --board DEVICE-N --boot-bin ... --customer-elf ...
       → same BOOT + customer path via deploy_customer_lab.py (no debug-server ELF).
 
 See: README.md (full deploy), buildfromsrc.md (customer-only boot), ``scripts/lab_deploy_cli.py``,
@@ -20,6 +20,8 @@ import argparse
 import importlib.util
 import sys
 from pathlib import Path
+
+
 
 
 
@@ -46,7 +48,7 @@ def _run_customer_lab(
     boot_bin: Path,
     customer_elf: Path,
     *,
-    board_type: str = "vek280",
+    board_type: str | None = None,
     com0_farm_host: str | None = None,
     uart_farm_host: str | None = None,
     com0_seconds: float = 20.0,
@@ -55,6 +57,7 @@ def _run_customer_lab(
     com0_live: bool = False,
     host: str | None = None,
 ) -> int:
+
     script = repo / "scripts" / "deploy_customer_lab.py"
     if not script.is_file():
         print(f"aiedbg-deploy: deploy_customer_lab.py not found at {script}", file=sys.stderr)
@@ -67,6 +70,11 @@ def _run_customer_lab(
     spec.loader.exec_module(mod)
     old = sys.argv
     try:
+        def _extract_board_type_local(board_name: str) -> str:
+            # Extract device type from board name (e.g., 'vek385-2' -> 'vek385')
+            if not board_name:
+                raise ValueError("Board name cannot be empty")
+            return board_name.split('-')[0].lower()
         argv = [
             "deploy_customer_lab.py",
         ]
@@ -76,7 +84,7 @@ def _run_customer_lab(
             argv.extend(["--board", board])
         argv.extend([
             "--board-type",
-            (board_type or "vek280").strip(),
+            board_type or _extract_board_type_local(board),
             "--boot-bin",
             str(boot_bin.expanduser().resolve()),
             "--customer-elf",
@@ -113,14 +121,12 @@ def main() -> int:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Common workflows:
-  aiedbg-deploy --board vek280-4 --boot-bin ~/Vek280BOOT.BIN --customer-elf ~/vek280.elf --com0-seconds 30 --keep-alive
-
-Note: For complete debug setup including proxy, use 'aiedbg-setup --board vek280-4' instead.
+  aiedbg-deploy --board DEVICE-N --boot-bin ~/DeviceBOOT.BIN --customer-elf ~/app.elf --com0-seconds 30 --keep-alive
         """,
     )
     # Essential options (commonly used)
     essential = p.add_argument_group('Essential Options')
-    essential.add_argument("--board", default=None, help="Systest name (e.g. vek280-4)")
+    essential.add_argument("--board", default=None, help="Systest board name (e.g. vek280-4, vek385-2)")
     essential.add_argument(
         "--host",
         default=None,
@@ -156,7 +162,7 @@ Note: For complete debug setup including proxy, use 'aiedbg-setup --board vek280
     # Keep essential advanced options for functionality but don't show in help
     p.add_argument("--customer-only", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--farm-host", default=None, help=argparse.SUPPRESS)
-    p.add_argument("--board-type", default="vek280", help=argparse.SUPPRESS)
+    p.add_argument("--board-type", default=None, help=argparse.SUPPRESS)
     p.add_argument("--board-ip", default=None, help=argparse.SUPPRESS)
     p.add_argument("--elf", type=Path, default=None, help=argparse.SUPPRESS)
     p.add_argument("--then-cli", action="store_true", help=argparse.SUPPRESS)
@@ -206,6 +212,12 @@ Note: For complete debug setup including proxy, use 'aiedbg-setup --board vek280
     )
     ssh_user = args.ssh_user if args.ssh_user is not None else os.environ.get("USER", "")
 
+    # Extract board type from board name if not provided
+    board_type = args.board_type
+    if board_type is None and args.board:
+        from aiedbg.device_config import extract_device_type_from_board
+        board_type = extract_device_type_from_board(args.board)
+
     ns = argparse.Namespace(
         farm_host=args.farm_host or "",
         board=(args.board or "").strip(),
@@ -218,7 +230,7 @@ Note: For complete debug setup including proxy, use 'aiedbg-setup --board vek280
         boot_bin=args.boot_bin,
         customer_elf=args.customer_elf,
         check_only=False,
-        board_type=args.board_type,
+        board_type=board_type,
         com0_farm_host=args.com0_farm_host,
         uart_farm_host=args.uart_farm_host,
         com0_seconds=args.com0_seconds,

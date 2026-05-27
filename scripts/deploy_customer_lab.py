@@ -56,7 +56,9 @@ def lookup_farm_host_for_board(board_type: str, boardname: str) -> str:
         "on",
     ):
         return ""
-    bt = (board_type or "vek280").strip()
+    bt = (board_type or "").strip()
+    if not bt:
+        return ""
     bn = (boardname or "").strip()
     if not bn:
         return ""
@@ -821,8 +823,8 @@ def main() -> int:
     )
     p.add_argument(
         "--board-type",
-        default=os.environ.get("BOARDTYPE", "vek280"),
-        help="Board type for cluster-ping when inferring console-3 farm host (default: %(default)s)",
+        default=None,
+        help="Board type for cluster-ping when inferring console-3 farm host (auto-detected from board name if not specified)",
     )
     p.add_argument(
         "--boot-bin",
@@ -908,6 +910,11 @@ def main() -> int:
         help="Stream console-3 XSDB (ssh session) to stdout during the customer load.",
     )
     args = p.parse_args()
+
+    # Extract device type from board name if not specified
+    if args.board_type is None and args.board:
+        # Extract device type from board name (e.g., 'vek385-2' -> 'vek385')
+        args.board_type = args.board.split('-')[0].lower() if '-' in args.board else args.board.lower()
 
     if args.host and args.board:
         p.error("--host and --board are mutually exclusive.")
