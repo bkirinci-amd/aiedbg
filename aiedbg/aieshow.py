@@ -116,78 +116,65 @@ def _render_dma_grid(
     num_cols: int,
     num_rows: int,
 ) -> str:
-    """Build the colored DMA grid string with boxed tiles.
+    """Build the colored DMA grid string in compact format.
 
-    Each tile is a 4-line, 8-char-wide box:
-        ┌──────┐
-        │ S0 S1│   (S2MM ch0 ch1 — 2 colored spaces each)
-        │ M0 M1│   (MM2S ch0 ch1 — 2 colored spaces each)
-        └──────┘
-
-    Rows are printed in descending order; only AIE rows (>= AIE_ROW_MIN) are shown.
+    Displays tiles in a compact grid format where each tile shows S2MM and MM2S
+    channel states as colored 2-char blocks. For wide grids (>20 cols), splits
+    into sections to fit standard terminal widths.
     """
     lines: List[str] = []
 
-    # Column header
-    indent = "       "  # matches "Row N: " prefix (7 chars)
-    hdr = indent
-    for c in range(num_cols):
-        hdr += f" Col {c:<2}  "    # 9 chars per col (8 box + 1 gap)
-    lines.append(hdr)
+    # If grid is too wide, split into sections
+    max_cols_per_section = 20 if num_cols > 20 else num_cols
+    num_sections = (num_cols + max_cols_per_section - 1) // max_cols_per_section
 
-    TOP    = "┌──────┐"
-    BOTTOM = "└──────┘"
+    for section in range(num_sections):
+        start_col = section * max_cols_per_section
+        end_col = min(start_col + max_cols_per_section, num_cols)
 
-    # AIE rows (descending from top)
-    for row in range(num_rows - 1, AIE_ROW_MIN - 1, -1):
-        # Line 1: top borders
-        top_border = indent
-        for col in range(num_cols):
-            top_border += TOP + " "
-        lines.append(top_border)
+        if num_sections > 1:
+            lines.append(f"\n=== Columns {start_col}-{end_col-1} ===")
 
-        # Line 2: "Row N: " + S2MM cells
-        s2mm_line = f"Row {row}: "   # 7 chars
-        mm2s_line = indent
+        # Column header
+        hdr = "    "  # Row label space
+        for c in range(start_col, end_col):
+            hdr += f"{c:>4}"
+        lines.append(hdr)
 
-        for col in range(num_cols):
-            s0, s1, m0, m1 = dma_states.get(
-                (col, row), ("idle", "idle", "idle", "idle"))
-            s2mm_line += f"│ {_dma_cell(s0, 's0')} {_dma_cell(s1, 's1')}│ "
-            mm2s_line += f"│ {_dma_cell(m0, 'm0')} {_dma_cell(m1, 'm1')}│ "
+        # AIE rows (descending from top)
+        for row in range(num_rows - 1, AIE_ROW_MIN - 1, -1):
+            # S2MM row
+            s2mm_line = f"R{row:2}S:"
+            # MM2S row
+            mm2s_line = f"  M:"
 
-        lines.append(s2mm_line)
-        lines.append(mm2s_line)
+            for col in range(start_col, end_col):
+                s0, s1, m0, m1 = dma_states.get(
+                    (col, row), ("idle", "idle", "idle", "idle"))
+                s2mm_line += f"{_dma_cell(s0, 's0')}{_dma_cell(s1, 's1')}"
+                mm2s_line += f"{_dma_cell(m0, 'm0')}{_dma_cell(m1, 'm1')}"
 
-        # Line 4: bottom borders
-        bot_border = indent
-        for col in range(num_cols):
-            bot_border += BOTTOM + " "
-        lines.append(bot_border)
+            lines.append(s2mm_line)
+            lines.append(mm2s_line)
+            if row > AIE_ROW_MIN:  # Add spacing between rows except for last one
+                lines.append("")
 
-    # Shim row 0
-    from aiedbg.tile_map import SHIM_ROW
-    has_shim = any(k[1] == SHIM_ROW for k in dma_states)
-    if has_shim:
-        top_border = indent
-        for col in range(num_cols):
-            top_border += TOP + " "
-        lines.append(top_border)
+        # Shim row 0
+        from aiedbg.tile_map import SHIM_ROW
+        has_shim = any(k[1] == SHIM_ROW and start_col <= k[0] < end_col for k in dma_states)
+        if has_shim:
+            lines.append("")
+            s2mm_line = "Sh0S:"
+            mm2s_line = "  M:"
 
-        s2mm_line = f"Shm 0: "   # 7 chars, matches "Row N: " width
-        mm2s_line = indent
-        for col in range(num_cols):
-            s0, s1, m0, m1 = dma_states.get(
-                (col, SHIM_ROW), ("idle", "idle", "idle", "idle"))
-            s2mm_line += f"│ {_dma_cell(s0, 's0')} {_dma_cell(s1, 's1')}│ "
-            mm2s_line += f"│ {_dma_cell(m0, 'm0')} {_dma_cell(m1, 'm1')}│ "
-        lines.append(s2mm_line)
-        lines.append(mm2s_line)
+            for col in range(start_col, end_col):
+                s0, s1, m0, m1 = dma_states.get(
+                    (col, SHIM_ROW), ("idle", "idle", "idle", "idle"))
+                s2mm_line += f"{_dma_cell(s0, 's0')}{_dma_cell(s1, 's1')}"
+                mm2s_line += f"{_dma_cell(m0, 'm0')}{_dma_cell(m1, 'm1')}"
 
-        bot_border = indent
-        for col in range(num_cols):
-            bot_border += BOTTOM + " "
-        lines.append(bot_border)
+            lines.append(s2mm_line)
+            lines.append(mm2s_line)
 
     return "\n".join(lines)
 
@@ -199,7 +186,7 @@ def _dma_legend() -> str:
     error = f"\033[41m  \033[0m"
     stalled = f"\033[45m  \033[0m"
     return (f"Legend: {idle}=idle  {started}=started  {done}=done  {error}=error  {stalled}=stalled\n"
-            f"        Top: S2MM ch0 ch1    Bottom: MM2S ch0 ch1")
+            f"        Each tile shows 4 DMA channels: RxxS=S2MM ch0,ch1  M=MM2S ch0,ch1")
 
 
 def _scan_dma_fake(
@@ -246,67 +233,63 @@ def _render_dmastatus_grid(
     num_cols: int,
     num_rows: int,
 ) -> str:
-    """Build the colored DMA status-register grid string with boxed tiles.
+    """Build the colored DMA status-register grid string in compact format.
 
-    Same layout as ``_render_dma_grid`` but shows status-register-derived states.
+    Same compact layout as ``_render_dma_grid`` but shows status-register-derived states.
     """
     lines: List[str] = []
 
-    indent = "       "
-    hdr = indent
-    for c in range(num_cols):
-        hdr += f" Col {c:<2}  "
-    lines.append(hdr)
+    # If grid is too wide, split into sections
+    max_cols_per_section = 20 if num_cols > 20 else num_cols
+    num_sections = (num_cols + max_cols_per_section - 1) // max_cols_per_section
 
-    TOP    = "┌──────┐"
-    BOTTOM = "└──────┘"
+    for section in range(num_sections):
+        start_col = section * max_cols_per_section
+        end_col = min(start_col + max_cols_per_section, num_cols)
 
-    for row in range(num_rows - 1, AIE_ROW_MIN - 1, -1):
-        top_border = indent
-        for col in range(num_cols):
-            top_border += TOP + " "
-        lines.append(top_border)
+        if num_sections > 1:
+            lines.append(f"\n=== Columns {start_col}-{end_col-1} ===")
 
-        s2mm_line = f"Row {row}: "
-        mm2s_line = indent
+        # Column header
+        hdr = "    "  # Row label space
+        for c in range(start_col, end_col):
+            hdr += f"{c:>4}"
+        lines.append(hdr)
 
-        for col in range(num_cols):
-            s0, s1, m0, m1 = dma_states.get(
-                (col, row), ("idle", "idle", "idle", "idle"))
-            s2mm_line += f"│ {_dmastatus_cell(s0, 's0')} {_dmastatus_cell(s1, 's1')}│ "
-            mm2s_line += f"│ {_dmastatus_cell(m0, 'm0')} {_dmastatus_cell(m1, 'm1')}│ "
+        # AIE rows (descending from top)
+        for row in range(num_rows - 1, AIE_ROW_MIN - 1, -1):
+            # S2MM row
+            s2mm_line = f"R{row:2}S:"
+            # MM2S row
+            mm2s_line = f"  M:"
 
-        lines.append(s2mm_line)
-        lines.append(mm2s_line)
+            for col in range(start_col, end_col):
+                s0, s1, m0, m1 = dma_states.get(
+                    (col, row), ("idle", "idle", "idle", "idle"))
+                s2mm_line += f"{_dmastatus_cell(s0, 's0')}{_dmastatus_cell(s1, 's1')}"
+                mm2s_line += f"{_dmastatus_cell(m0, 'm0')}{_dmastatus_cell(m1, 'm1')}"
 
-        bot_border = indent
-        for col in range(num_cols):
-            bot_border += BOTTOM + " "
-        lines.append(bot_border)
+            lines.append(s2mm_line)
+            lines.append(mm2s_line)
+            if row > AIE_ROW_MIN:  # Add spacing between rows except for last one
+                lines.append("")
 
-    # Shim row 0
-    from aiedbg.tile_map import SHIM_ROW
-    has_shim = any(k[1] == SHIM_ROW for k in dma_states)
-    if has_shim:
-        top_border = indent
-        for col in range(num_cols):
-            top_border += TOP + " "
-        lines.append(top_border)
+        # Shim row 0
+        from aiedbg.tile_map import SHIM_ROW
+        has_shim = any(k[1] == SHIM_ROW and start_col <= k[0] < end_col for k in dma_states)
+        if has_shim:
+            lines.append("")
+            s2mm_line = "Sh0S:"
+            mm2s_line = "  M:"
 
-        s2mm_line = f"Shm 0: "
-        mm2s_line = indent
-        for col in range(num_cols):
-            s0, s1, m0, m1 = dma_states.get(
-                (col, SHIM_ROW), ("idle", "idle", "idle", "idle"))
-            s2mm_line += f"│ {_dmastatus_cell(s0, 's0')} {_dmastatus_cell(s1, 's1')}│ "
-            mm2s_line += f"│ {_dmastatus_cell(m0, 'm0')} {_dmastatus_cell(m1, 'm1')}│ "
-        lines.append(s2mm_line)
-        lines.append(mm2s_line)
+            for col in range(start_col, end_col):
+                s0, s1, m0, m1 = dma_states.get(
+                    (col, SHIM_ROW), ("idle", "idle", "idle", "idle"))
+                s2mm_line += f"{_dmastatus_cell(s0, 's0')}{_dmastatus_cell(s1, 's1')}"
+                mm2s_line += f"{_dmastatus_cell(m0, 'm0')}{_dmastatus_cell(m1, 'm1')}"
 
-        bot_border = indent
-        for col in range(num_cols):
-            bot_border += BOTTOM + " "
-        lines.append(bot_border)
+            lines.append(s2mm_line)
+            lines.append(mm2s_line)
 
     return "\n".join(lines)
 
@@ -318,7 +301,7 @@ def _dmastatus_legend() -> str:
     error = f"\033[41mER\033[0m"
     stalled = f"\033[45mSL\033[0m"
     return (f"Legend: {idle}=IDLE  {starting}=STARTING  {running}=RUNNING  {error}=ERROR  {stalled}=STALLED\n"
-            f"        Top: S2MM ch0 ch1    Bottom: MM2S ch0 ch1")
+            f"        Each tile shows 4 DMA channels: RxxS=S2MM ch0,ch1  M=MM2S ch0,ch1")
 
 
 def _scan_dmastatus_xsdb(
@@ -506,22 +489,31 @@ def _parse_xsdb_target(target: str) -> Tuple[str, int]:
     return rest.strip(), 3121
 
 
-def _resolve_endpoint(target: str | None) -> Tuple[str, str, int]:
-    """Return ``(scheme, host, port)``."""
+def _resolve_endpoint(target: str | None) -> Tuple[str, str, int, str | None]:
+    """Return ``(scheme, host, port, device_type)``."""
     if target:
         target = target.strip()
         if target.lower().startswith("xsdb://"):
             host, port = _parse_xsdb_target(target)
-            return "xsdb", host, port
+            return "xsdb", host, port, None
         host, port = parse_baremetal_target(target)
-        return "baremetal", host, port
+        return "baremetal", host, port, None
 
     # Check for proxy environment variables (like aiedbg does)
     proxy_host = os.environ.get('AIEDBG_PROXY_HOST')
     if proxy_host:
         port = int(os.environ.get('AIEDBG_PROXY_PORT', '15555'))
         print(f"Using proxy: {proxy_host}:{port}")
-        return "baremetal", proxy_host, port
+        return "baremetal", proxy_host, port, None
+
+    # Auto-discovery: try to find active board and setup proxy connection
+    try:
+        from aiedbg.__main__ import _auto_discover_board
+        device_type, farm_host, proxy_port = _auto_discover_board()
+        print(f"Auto-discovered active board: {farm_host}:{proxy_port}")
+        return "baremetal", farm_host, proxy_port, device_type
+    except Exception as e:
+        print(f"Auto-discovery failed: {e}", file=sys.stderr)
 
     raise ValueError(
         "no target specified — use -t / --target, set AIEDBG_TARGET env var, or run aiedbg-setup to configure proxy"
@@ -583,9 +575,17 @@ def main() -> int:
     target = args.target or os.environ.get("AIEDBG_TARGET")
 
     try:
-        scheme, host, port = _resolve_endpoint(target)
+        scheme, host, port, discovered_device_type = _resolve_endpoint(target)
+        # Set device_type from auto-discovery if not already specified
+        if not args.device_type and discovered_device_type:
+            args.device_type = discovered_device_type
     except ValueError as e:
         print(f"aieshow: {e}", file=sys.stderr)
+        return 2
+
+    # Validate device type is set
+    if not args.device_type:
+        print("aieshow: device type not specified and auto-discovery failed. Use -d/--device flag.", file=sys.stderr)
         return 2
 
     # ── Connect + enumerate tiles ────────────────────────────────────

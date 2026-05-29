@@ -118,8 +118,12 @@ def _add_host_port(p: argparse.ArgumentParser) -> None:
     p.add_argument("--port", type=int, default=5555)
 
 
-def _auto_discover_board() -> tuple[str, int] | None:
-    """Auto-discover active board and farm host using cluster-ping for all device types."""
+def _auto_discover_board() -> tuple[str, str, int] | None:
+    """Auto-discover active board and farm host using cluster-ping for all device types.
+
+    Returns:
+        tuple[device_type, farm_host, port] or None if no board found
+    """
     from aiedbg.device_config import DEVICE_CONFIGS
 
     # Try all supported device types
@@ -165,7 +169,7 @@ def _auto_discover_board() -> tuple[str, int] | None:
             for board_name, farm_host in all_candidates:
                 if _test_proxy_connection(farm_host, 15555):
                     print(f"Auto-discovered active board: {board_name} on {farm_host}:15555")
-                    return farm_host, 15555
+                    return device_type, farm_host, 15555
 
         except (subprocess.TimeoutExpired, FileNotFoundError, Exception):
             continue  # Try next device type
@@ -197,33 +201,34 @@ def _parse_xsdb_target(target: str) -> tuple[str, int]:
     return rest.strip(), 3121
 
 
-def _resolve_endpoint(args: argparse.Namespace) -> tuple[str, str, int]:
-    """Return ``(scheme, host, port)`` where *scheme* is ``"baremetal"`` or ``"xsdb"``."""
+def _resolve_endpoint(args: argparse.Namespace) -> tuple[str, str, int, str | None]:
+    """Return ``(scheme, host, port, device_type)`` where *scheme* is ``"baremetal"`` or ``"xsdb"``."""
     target = args.target or os.environ.get("AIEDBG_TARGET")
     if target:
         target = target.strip()
         if target.lower().startswith("xsdb://"):
             host, port = _parse_xsdb_target(target)
-            return "xsdb", host, port
+            return "xsdb", host, port, None
         host, port = parse_baremetal_target(target)
-        return "baremetal", host, port
+        return "baremetal", host, port, None
     if getattr(args, "host", None):
-        return "baremetal", args.host, int(args.port)
+        return "baremetal", args.host, int(args.port), None
 
     # Environment variables (explicit proxy configuration)
-    if os.environ.get('AIEDBG_PROXY_HOST'):
-        host = os.environ.get('AIEDBG_PROXY_HOST')
+    proxy_host = os.environ.get('AIEDBG_PROXY_HOST')
+    if proxy_host:
         port = int(os.environ.get('AIEDBG_PROXY_PORT', '15555'))
-        print(f"Using proxy: {host}:{port}")
-        return "baremetal", host, port
+        print(f"Using proxy: {proxy_host}:{port}")
+        return "baremetal", proxy_host, port, None
 
     # Auto-discovery: find active board and farm host
     discovered = _auto_discover_board()
     if discovered:
-        return "baremetal", discovered[0], discovered[1]
+        device_type, farm_host, port = discovered
+        return "baremetal", farm_host, port, device_type
 
     # Default fallback - direct board connection
-    return "baremetal", '10.10.70.10', 5555
+    return "baremetal", '10.10.70.10', 5555, None
 
 
 def _cmd_tile_list(info: DeviceInfo, tiles: list[dict], *, as_json: bool, backend_name: str = "baremetal") -> None:
@@ -785,7 +790,10 @@ Connection:
         return _cmd_reg_lookup(args)
 
     try:
-        scheme, host, port = _resolve_endpoint(args)
+        scheme, host, port, discovered_device_type = _resolve_endpoint(args)
+        # Set device_type from auto-discovery if not already specified
+        if not args.device_type and discovered_device_type:
+            args.device_type = discovered_device_type
     except ValueError as e:
         print(f"aiedbg: {e}", file=sys.stderr)
         return 2

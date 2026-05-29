@@ -605,6 +605,30 @@ def ensure_ssh_key_auth(target):
 
 # ── Board discovery ──────────────────────────────────────────────────
 
+def get_xsdb_targets(board_type, board_name=None):
+    """
+    Return (boot_target, elf_target) based on board type and specific board name.
+
+    VEK280 board-specific targets:
+    - vek280-1, vek280-2, vek280-3, vek280-4: BOOT.BIN=tar 11, ELF=tar 6
+    - vek280-5: BOOT.BIN=tar 11, ELF=tar 7
+
+    VEK385 targets:
+    - BOOT.BIN: tar 34
+    - ELF: tar 20
+    """
+    if board_type == "vek385":
+        return (34, 20)  # (boot_target, elf_target)
+    elif board_type == "vek280":
+        if board_name == "vek280-5":
+            return (11, 7)  # vek280-5 uses tar 11 for boot, tar 7 for elf
+        else:
+            return (11, 6)  # vek280-1,2,3,4 use tar 11 for boot, tar 6 for elf
+    else:
+        # Default for other boards
+        return (11, 6)
+
+
 def discover_board(board_type, device_rev=""):
     """Find an available board via cluster-ping. Returns (boardname, farm_host) or None."""
     print(f"[Discovery] cluster-ping {board_type}")
@@ -1473,13 +1497,13 @@ Examples:
     # Deployment options
     deploy_group = parser.add_argument_group('Deployment Options')
     deploy_group.add_argument('--boot-bin',
-                             help='Platform PDI / BOOT.BIN to program the device (``tar`` from '
-                                  'AIEDBG_XSDB_PROGRAM_TAR, default 11, then device program). '
+                             help='Platform PDI / BOOT.BIN to program the device (``tar`` auto-selected by board: vek280→11, vek385→34; override with '
+                                  'AIEDBG_XSDB_PROGRAM_TAR, then device program). '
                                   'With --customer-elf only: reproduce-only (no debug ELF unless you also '
                                   'pass --elf for one-shot BOOT + customer + debug server). '
                                   'Requires --customer-elf.')
     deploy_group.add_argument('--customer-elf',
-                             help='Customer ELF on A72 #0 (``tar`` from AIEDBG_XSDB_CUSTOMER_TAR, default 6: '
+                             help='Customer ELF on A72 #0 (``tar`` auto-selected by board: vek280-5→7, others→6, vek385→20; override with AIEDBG_XSDB_CUSTOMER_TAR: '
                                   'rst -proc, dow -force, con). With --boot-bin, optional second-console XSDB '
                                   'loads this app; add --elf to attach the debug server in the same job.')
     deploy_group.add_argument('--elf',
@@ -1875,6 +1899,9 @@ def main():
     boardname = args.board
     farm_host = args.farm_host
 
+    # Determine board-specific XSDB targets
+    boot_target, elf_target = get_xsdb_targets(args.board_type, boardname)
+
     # Copy client to NFS home (needed for SSH-based probes)
     client_src = os.path.join(repo_root, "clients/resnet_binary_client.py")
     if os.path.exists(client_src):
@@ -2257,8 +2284,8 @@ def main():
         child.expect(r'xsdb%', timeout=30)
         _append_xsdb_buf(xsdb_buf, "xsdb% conn", child, skip_if_empty=True)
 
-        # Use PSM target for BOOT.BIN (tar 11)
-        psm_target_id = int(os.environ.get("AIEDBG_XSDB_PROGRAM_TAR", "11") or 11)
+        # Use board-specific target for BOOT.BIN
+        psm_target_id = int(os.environ.get("AIEDBG_XSDB_PROGRAM_TAR", str(boot_target)) or boot_target)
 
         child.sendline(f"tar {psm_target_id}")
         child.expect(r'xsdb%', timeout=30)
@@ -2276,8 +2303,8 @@ def main():
         _append_xsdb_buf(xsdb_buf, "xsdb% device program …", child, skip_if_empty=True)
         time.sleep(3)
 
-        # Use customer target (tar 6)
-        ct = int(os.environ.get("AIEDBG_XSDB_CUSTOMER_TAR", "6") or 6)
+        # Use board-specific customer target
+        ct = int(os.environ.get("AIEDBG_XSDB_CUSTOMER_TAR", str(elf_target)) or elf_target)
 
         if host_mode:
             second_host = args.host.strip()
