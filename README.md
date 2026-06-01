@@ -30,7 +30,7 @@ To build debug server ELF files or custom applications, see [buildfromsrc.md](bu
 
 ```bash
 # VEK280
-aiedbg-deploy --board vek280-2 \
+aiedbg-deploy --board vek280-4 \
   --boot-bin ~/Vek280BOOT.BIN \
   --customer-elf ~/vek280.elf \
   --com0-seconds 30 \
@@ -46,6 +46,9 @@ Keep terminal open, once finished debugging and wish to release Control C
 aiedbg-setup --board vek280-4   # By board name
 # Keep terminal open
 
+# To force redeploy on A72 core 1 (Make sure on correct core to avoid conflicts with user app):
+aiedbg-setup --board vek280-4 --apu-core 1
+
 # To use commands manually, open new terminal cd aiedbg and:
 aiedbg scan cores                   # Core status survey
 aiedbg scan dma                     # DMA status survey
@@ -54,29 +57,26 @@ aiedbg reg read 0 3 0x32004         # Read register
 aieshow cores                       # Live core status grid
 aieshow dmaevent                    # Live DMA event status grid
 aieshow dmastatus                   # Live DMA register status grid
-
-# Auto-discovery finds active boards automatically
-# No need to specify -d device type or -t target after setup
 ```
 
-### Method 2: XSDB/JTAG (VEK385)
+### Method 2: XSDB/JTAG (VEK385, or if Method 1 has connection issues)
 
-**For VEK385 boards**: Direct JTAG access via hw_server. No debug server ELF needed.
+Direct JTAG access via hw_server. No debug server ELF needed.
 
 ```bash
-# Deploy application (ex. example_external_buffer)
+# Deploy application if needed (ex. example_external_buffer)
 aiedbg-deploy --board vek385-12 \
   --boot-bin ~/Vek385BOOT.BIN \
   --customer-elf ~/vek385.elf \
   --com0-seconds 30 \
   --keep-alive
 
-# Start hw_server on VEK385 farm host (keep terminal open)
+# Start hw_server on Board farm host (keep terminal open)
 ssh crimini2
 /opt/systest/common/bin/systest-client
 xsdb
 pkill -f hw_server                 # Kill deployment hw_server (bound to localhost only)
-hw_server -stcp:0.0.0.0:3121 &     # Start new hw_server accessible from external machines
+hw_server -stcp:0.0.0.0:3121 &     # Start new hw_server accessible from external machines, keep terminal open
 
 # Setup environment (from your machine)
 source /proj/xbuilds/2026.1_daily_latest/installs/lin64/2026.1/Vitis/settings64.sh
@@ -107,7 +107,7 @@ aiedbg -d vek385 reg read-mmio 0x20000338004  # Register read by full MMIO addre
 aiedbg -d vek385 mem read 25 5 0x0 16 # Memory read (up to 256 words)
 ```
 
-**Note**: VEK385 requires manual `-d vek385` specification (no auto-discovery for XSDB method yet).
+**Note**: Method 2 requires manual `-d vek385` or `-d vek280` specification (no auto-discovery for XSDB method yet).
 
 ## AI Agent Integration
 
