@@ -683,21 +683,40 @@ def main() -> int:
 Available Commands:
   tile list                              Get AIE device geometry and tile layout
   scan cores                             Survey core status on all AIE tiles (reads 0x32004)
-  reg read COL ROW OFFSET                Read register via tile coordinates
+  scan dma                               Survey DMA event status on AIE tiles and shim tiles
+  reg read COL ROW OFFSET                Read register via tile coordinates or name
   reg write COL ROW OFFSET VALUE         Write register via tile coordinates
   reg read-mmio MMIO_ADDR                Read register via full MMIO address
   reg write-mmio MMIO_ADDR VALUE         Write register via full MMIO address
+  reg lookup SCOPE REGISTER              Find register addresses by name (VEK385/PAL only)
   mem read COL ROW ADDR NWORDS           Read tile memory (up to 256 words)
+
+VEK385/PAL Features:
+  Named Register Access:                 Use register names instead of hex addresses
+  Event Status Decoding:                 Automatic decoding of event status registers
+  Register Fuzzy Lookup:                 Search for registers by name patterns
 
 Examples:
 
-  python3 -m aiedbg -t xsdb://10.23.224.213 --json scan cores   # Via XSDB/JTAG
-  python3 -m aiedbg --json tile list                    # Get device geometry (38x11 tiles on VEK280)
-  python3 -m aiedbg --json scan cores                   # Survey all AIE core states (304 cores)
-  python3 -m aiedbg --json reg read 0 3 0x32004         # Read core status register
-  python3 -m aiedbg --json reg read-mmio 0x20000332004  # Read via full MMIO address
-  python3 -m aiedbg reg write 0 3 0x32000 1             # Write to core control register
-  python3 -m aiedbg --json mem read 0 3 0x0 16          # Read 16 words from tile memory
+```
+aiedbg scan cores                   # Core status survey
+aiedbg scan dma                     # DMA status survey
+aiedbg tile list                    # Device geometry
+aiedbg reg read 0 3 0x32004         # Read register
+aiedbg reg read-mmio 0x20000332004  # Read via MMIO address
+aiedbg reg write 0 3 0x32000 1      # Write register
+aiedbg mem read 0 3 0x0 16          # Read tile memory
+aieshow cores                       # Live core status grid
+aieshow dmaevent                    # Live DMA event grid
+aieshow dmastatus                   # Live DMA status grid
+
+# VEK385/PAL Named Registers:
+aiedbg -d vek385 reg read 0 3 eventstatus0     # Read event status with decoding
+aiedbg -d vek385 reg read 0 3 corestatus       # Read core status by name
+aiedbg -d vek385 reg read 0 3 corecontrol      # Read core control register
+aiedbg -d vek385 reg lookup core event         # Find event-related registers
+aiedbg -d vek385 reg lookup mem dma            # Find memory DMA registers
+```
 
 Connection:
   Use --host IP or -t baremetal://IP for direct connection

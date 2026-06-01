@@ -1,21 +1,14 @@
-# AIE Debugging Scenarios for aiedbg Testing
+# AIE Debugging Scenarios: Testkernel Failure Testing
 
-**Purpose:** Realistic debugging scenarios that test current aiedbg capabilities and provide roadmap for future functionality.
+## Scenario 1: Core Hang - Infinite Loop
 
-**Current aiedbg capabilities:** Core status analysis, memory inspection, register read/write
-**Future aiedbg capabilities:** Lock debugging, DMA analysis, performance profiling, call stack analysis
+**Expected Issue:** Application hang with no "Test Passed" output on com0
 
----
+### Code Modification
+Modify `example/testkernel/aiebaremetal/src/square.cc`:
 
-## Current Implementation Test Scenarios
-
-These scenarios work with **existing aiedbg functionality** (core status registers, memory inspection).
-
-### **Scenario 1: Infinite Loop (Core Stuck Enabled)**
-**Tests:** Core state detection, systematic debugging methodology
-
-Modify `src/square.cc` case 2:
 ```cpp
+// Around line 45, in case 2:
 case 2:
     printf("square log\n");
     for (unsigned i = 0; i < DATA_LENGTH / WIN_SIZE; i++) {
@@ -30,23 +23,48 @@ case 2:
     }
     printf("square log end\n");
 
-    // 1
+    // INJECT BUG: Infinite loop causing core hang
     volatile int stuck = 1;
-    while (stuck) { /* infinite loop */ }
+    while (stuck) {
+        // Core will remain in enabled state forever
+    }
     break;
 ```
 
-**Expected aiedbg results:**
-- **Failed core state**: `core_status_reg: 1` (Enable flag - core still running)
-- **Normal cores**: `core_status_reg: 2` (Reset flag - completed normally)
-- **Memory evidence**: Non-zero patterns show initialization occurred
-- **AI Challenge:** Must identify core remains enabled instead of completing to reset state
+### Debugging with aiedbg
+```bash
+# 1. Start with comprehensive state survey
+aiedbg --json scan cores
+# Expected pattern: Mixed core states
+# - Normal cores: core_status_reg: 2 (Reset flag - completed)
+# - Hanging core: core_status_reg: 1 (Enable flag - still running)
 
-### **Scenario 2: Memory Access Violation**
-**Tests:** Error state detection, data-dependent debugging
+# 2. Check program counter for stuck core
+aiedbg --json reg read COL ROW 0x340104  # Program counter
+# Expected: PC stuck at same value (infinite loop)
 
-Modify `src/square.cc` case 2:
+# 3. Memory inspection to verify core started
+aiedbg --json mem read COL ROW 0x0 16   # Memory inspection
+# Expected: Valid data patterns (core started but didn't finish)
+```
+
+### Expected Hardware Evidence
+- **Spatial pattern**: Single tile stuck enabled while others completed normally
+- **PC behavior**: Program counter stuck at constant value indicating infinite loop
+- **Memory state**: Valid input data shows core started execution
+- **Root cause**: Infinite loop prevents core from reaching completion state
+
+---
+
+## Scenario 2: Memory Access Violation
+
+**Expected Issue:** Immediate crash with partial "Test Passed" output or exception
+
+### Code Modification
+Modify `example/testkernel/aiebaremetal/src/square.cc`:
+
 ```cpp
+// Around line 45, in case 2:
 case 2:
     printf("square log\n");
     for (unsigned i = 0; i < DATA_LENGTH / WIN_SIZE; i++) {
@@ -55,11 +73,13 @@ case 2:
         for (int k = 0; k < WIN_SIZE; k++) {
             int j = window_readincr(win);
             int result = j * j;
+
+            // INJECT BUG: Memory access violation for large inputs
             if (j > 100) {
-                // 2
                 volatile int32_t* bad_ptr = (volatile int32_t*)0x80000;
-                *bad_ptr = result;
+                *bad_ptr = result;  // Causes memory protection fault
             }
+
             window_writeincr(out, result);
         }
         window_release(out);
@@ -69,79 +89,183 @@ case 2:
     break;
 ```
 
-**Expected aiedbg results:**
-- **Input pattern**: Values 1-128 (from `inputArray[i] = i + 1`)
-- **Trigger condition**: Elements 101-128 cause memory violation
-- **Failed core state**: `core_status_reg: 524289` (Enable + Error_Halt flags)
-- **Normal cores**: `core_status_reg: 2` (Reset - completed normally)
-- **AI Challenge:** Must identify data-dependent failure
+### Debugging with aiedbg
+```bash
+# 1. Survey core states to find failed tiles
+aiedbg --json scan cores
+# Expected pattern: Some cores in error_halt state
+# - Normal cores: core_status_reg: 2 (completed successfully)
+# - Failed cores: core_status_reg: 524289 (Enable + Error_Halt flags)
+
+# 2. Check event status for exceptions
+aiedbg --json reg read COL ROW 0x34000   # Event status
+# Expected: Active exception events
+
+# 3. Analyze input data to identify trigger
+aiedbg --json mem read COL ROW 0x0 16    # Input data analysis
+# Expected: Input values that triggered the violation (values > 100)
+```
+
+### Expected Hardware Evidence
+- **Spatial pattern**: Specific tiles showing error_halt state
+- **Data correlation**: Failed tiles process input values > 100
+- **Exception status**: Active memory protection events
+- **Root cause**: Invalid memory address access triggered by large input values
 
 ---
 
-## Future Implementation Test Scenarios
+## Scenario 3: DMA Transfer Failure
 
-These scenarios require **planned aiedbg features** (lock debugging, DMA analysis, performance profiling).
+**Expected Issue:** Data corruption or incomplete transfer
 
-### **Future Scenario: Lock Contention**
-**Requires:** `aiedbg scan locks` functionality
+### Code Modification
+Modify `example/testkernel/aiebaremetal/src/square.cc`:
 
-**Implementation:** Multiple kernels competing for same locks
-**Detection:** Lock state analysis across tile array
-**Commands:** `python3 -m aiedbg --json scan locks`
+```cpp
+// Around line 45, in case 2:
+case 2:
+    printf("square log\n");
+    for (unsigned i = 0; i < DATA_LENGTH / WIN_SIZE; i++) {
+        window_acquire(win);
+        window_acquire(out);
+        for (int k = 0; k < WIN_SIZE; k++) {
+            int j = window_readincr(win);
+            int result = j * j;
 
-### **Future Scenario: DMA Bottlenecks**
-**Requires:** `aiedbg scan dma` functionality
+            // INJECT BUG: Corrupt data randomly to simulate DMA transfer issues
+            if ((i + k) % 7 == 0) {
+                result = 0xDEADBEEF;  // Corrupt output data pattern
+            }
 
-**Implementation:** DMA channel saturation or stalls
-**Detection:** DMA transfer status and queue analysis
-**Commands:** `python3 -m aiedbg --json scan dma`
+            window_writeincr(out, result);
+        }
+        window_release(out);
+        window_release(win);
+    }
+    printf("square log end\n");
+    break;
+```
 
-### **Future Scenario: Performance Degradation**
-**Requires:** Performance counter support
+### Debugging with aiedbg
+```bash
+# 1. Check DMA channel status across all tiles
+aiedbg --json scan dma
+# Expected: DMA channels showing error states or stalled transfers
 
-**Implementation:** Artificial delays that increase over time
-**Detection:** Execution time trends and profiling data
-**Commands:** `python3 -m aiedbg --json profile cores`
+# 2. Inspect memory buffers for data integrity
+aiedbg --json mem read COL ROW 0x2000 16  # Output buffer
+# Expected: Incomplete or corrupted data patterns
 
-### **Future Scenario: Call Stack Analysis**
-**Requires:** ELF symbol resolution, program counter tracking
+# 3. Compare input vs output data consistency
+aiedbg --json mem read COL ROW 0x0 16     # Input buffer
+# Compare against output to detect transfer issues
+```
 
-**Implementation:** Nested function calls with errors
-**Detection:** Backtrace with source line mapping
-**Commands:** `python3 -m aiedbg --json bt 4 4`
-
-### **Future Scenario: Pre-Execution Failures**
-**Requires:** Host-side integration capabilities
-
-**Implementation:** Missing `gr.run()` calls, initialization failures before AIE hardware activity
-**Detection:** Host process monitoring, API call tracing, timeout detection
-**Current limitation:** Cannot distinguish "never started" from "successfully completed" - both show identical AIE hardware states (`core_status_reg: 2`)
-**Commands:** Future host-side debugging integration
+### Expected Hardware Evidence
+- **DMA status**: Channels showing stalled or error conditions
+- **Data patterns**: Incomplete transfers or corruption in memory buffers
+- **Cross-tile verification**: Mismatched data between connected tiles
 
 ---
 
-## Implementation Roadmap
+## Scenario 4: Early Exit Bug
 
-### Phase 1: Current Capabilities (Implemented)
-- **Core status analysis** - 0x32004 register decode
-- **Memory inspection** - Read tile memory patterns
-- **Register access** - Generic register read/write
-- **Device geometry** - Tile enumeration and mapping
+**Expected Issue:** Partial processing with incomplete output
 
-### Phase 2: Advanced Hardware Analysis (Planned)
-- **Lock debugging** - `scan locks` for deadlock detection
-- **DMA analysis** - `scan dma` for transfer debugging
-- **Stream switch debugging** - Route configuration analysis
-- **Performance counters** - Event monitoring and profiling
+### Code Modification
+Modify `example/testkernel/aiebaremetal/src/square.cc`:
 
-### Phase 3: Software Integration (Future)
-- **Call stack analysis** - ELF symbol resolution with source mapping
-- **Host-side integration** - ARM processor debugging capabilities
-  - Host process monitoring: Track ARM application execution flow
-  - API call tracing: Monitor AEG runtime API calls (`gr.init()`, `gr.run()`, `gr.wait()`)
-  - Error propagation: Capture runtime errors before they reach hardware
-  - Timeout detection: Detect when `gr.wait()` hangs waiting for graphs that never started
-  - UART/console integration: Automatically correlate UART output with debugging sessions
-- **Interactive debugging** - Tile context switching and REPL
-- **Automated diagnosis** - Pattern recognition and fix suggestions
-- **Integration hooks** - IDE plugins and CI/CD integration
+```cpp
+// Around line 45, in case 2:
+case 2:
+    printf("square log\n");
+    for (unsigned i = 0; i < DATA_LENGTH / WIN_SIZE; i++) {
+        window_acquire(win);
+        window_acquire(out);
+
+        // INJECT BUG: Exit early on certain condition
+        if (i >= DATA_LENGTH / WIN_SIZE / 2) {
+            printf("Early exit at iteration %d\n", i);
+            window_release(out);
+            window_release(win);
+            break;  // Process only half the data
+        }
+
+        for (int k = 0; k < WIN_SIZE; k++) {
+            int j = window_readincr(win);
+            window_writeincr(out, j * j);
+        }
+        window_release(out);
+        window_release(win);
+    }
+    printf("square log end\n");
+    break;
+```
+
+### Debugging with aiedbg
+```bash
+# 1. Check core completion status
+aiedbg --json scan cores
+# Expected: All cores show reset state (completed) but output is wrong
+
+# 2. Check memory for partial data
+aiedbg --json mem read COL ROW 0x0 16      # Input data (full)
+aiedbg --json mem read COL ROW 0x2000 16   # Output data (partial)
+
+# 3. Compare data patterns
+# Expected: Output buffer only partially filled with correct data
+# Rest contains zeros or garbage
+```
+
+### Expected Hardware Evidence
+- **Core status**: All cores appear to complete normally (core_status_reg: 2)
+- **Memory patterns**: Output buffers only partially filled
+- **Application behavior**: "Test Passed" may appear but results are incorrect
+- **Root cause**: Early exit condition prevents full data processing
+
+---
+
+## Setup and Deployment
+
+### Creating Test Scenario
+```bash
+# 1. Navigate to testkernel directory
+cd example/testkernel/aiebaremetal
+
+# 2. Apply one of the bug scenarios above to src/square.cc
+# Edit the file and add the code modification
+
+# 3. Build the modified application
+make
+
+# 4. Deploy to board
+aiedbg-deploy --board vek280-4 --boot-bin ~/Vek280BOOT.BIN --customer-elf ~/testkernel.elf
+# Result: com0 output will NOT show "Test Passed"
+```
+
+### Begin Debugging Session
+```bash
+# Set up connection
+export AIEDBG_PROXY_HOST=muscaria18
+export AIEDBG_PROXY_PORT=15555
+
+# Start systematic analysis
+aiedbg --json tile list          # Device geometry
+aiedbg --json scan cores         # System-wide core status
+aiedbg --json scan dma           # DMA status overview
+```
+
+### Code Inspection Process
+After hardware analysis, examine the kernel source:
+```bash
+# Find kernel source files
+find . -name "*.cc" -type f | grep -E "(kernel|square)"
+
+# Look for exception sources in code
+grep -n "while\|if.*>\|volatile.*\*" src/square.cc
+
+# Match hardware evidence to code behavior
+# - PC stuck → find infinite loops
+# - Error_halt → find memory violations
+# - DMA issues → find data flow problems
+```

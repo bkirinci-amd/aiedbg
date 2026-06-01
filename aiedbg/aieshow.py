@@ -535,6 +535,23 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         prog="aieshow",
         description="Real-time AIE tile status grid (ANSI terminal).",
+        epilog="""
+Display Modes:
+  cores                                  Core status visualization (default)
+  dmaevent                               DMA channel status from event registers
+  dmastatus                              DMA channel status from status registers
+
+Examples:
+  aieshow                                # Default core status visualization
+  aieshow -d vek385 -t xsdb://HOST       # VEK385 via XSDB with enhanced features
+  aieshow dmaevent -t baremetal://HOST   # DMA event status visualization
+  aieshow dmastatus -d vek385 -i 2       # DMA status registers, 2s refresh
+
+Connection:
+  Use -t to specify target, or set AIEDBG_TARGET environment variable
+  Use AIEDBG_PROXY_HOST/AIEDBG_PROXY_PORT for proxy connections
+        """,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
         "mode",

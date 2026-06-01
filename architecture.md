@@ -1,59 +1,62 @@
 # aiedbg Architecture
 
-This document explains what **aiedbg** can do NOW versus what's planned, how the system is structured, and the debugging workflow.
+This document explains what **aiedbg** can do NOW, how the system is structured, and the debugging workflow.
 
 ---
 
-## What aiedbg Does (Current vs Future)
+## What aiedbg Does (Current Features)
 
-### Currently Implemented Features
+### Core AIE Debugging Capabilities
 
-**Basic AIE register/memory access:**
-- **Device geometry** - Get AIE tile array dimensions and types (shim/mem/aie)
-- **Core status analysis** - Read 0x32004 register on all AIE cores with decoded flags
-- **Register access** - Read/write registers via tile coordinates or full MMIO addresses
-- **Memory inspection** - Read tile memory (up to 256 words per request)
-- **Multi-board support** - VCK190 (AIE Gen1), VEK280/VEK385 (AIE Gen2)
-- **Flexible connections** - Direct TCP, proxy through farm hosts, multiple target formats
+**Device Support:**
+- **VCK190** (AIE Gen1) - 50×9 tiles, legacy register addressing
+- **VEK280** (AIE Gen2) - 38×11 tiles, legacy register addressing
+- **VEK385** (AIE Gen2) - 38×7 tiles, **enhanced with named registers and event decoding**
+- **PAL** (AIE Gen2) - 12×7 tiles, **enhanced with named registers and event decoding**
 
 **Commands that work NOW:**
 ```bash
-python3 -m aiedbg --json tile list                    # Get device geometry
-python3 -m aiedbg --json scan cores                   # Read 0x32004 on all AIE cores
-python3 -m aiedbg --json reg read COL ROW ADDR        # Read tile-relative register
-python3 -m aiedbg --json reg write COL ROW ADDR VALUE # Write tile register
-python3 -m aiedbg --json reg read-mmio MMIO_ADDR      # Read via full 64-bit MMIO address
-python3 -m aiedbg --json reg write-mmio MMIO_ADDR VALUE # Write via full MMIO address
-python3 -m aiedbg --json mem read COL ROW ADDR SIZE   # Read tile memory (≤256 words)
+# Core functionality
+aiedbg tile list                    # Device geometry and tile layout
+aiedbg scan cores                   # Core status survey across all AIE tiles
+aiedbg scan dma                     # DMA channel status and events
+aiedbg reg read COL ROW ADDR        # Register access (hex or named)
+aiedbg reg write COL ROW ADDR VALUE # Register modification
+aiedbg reg lookup SCOPE REGISTER   # Named register search (VEK385/PAL only)
+aiedbg mem read COL ROW ADDR SIZE   # Tile memory inspection
+
+# Real-time visualization
+aieshow cores                       # Live core status grid
+aieshow dmaevent                    # Live DMA event visualization
+aieshow dmastatus                   # Live DMA status visualization
 ```
 
-**Connection methods that work NOW:**
+**VEK385/PAL Enhanced Features:**
+```bash
+# Named register access with event decoding
+aiedbg -d vek385 reg read 0 3 eventstatus0     # Read event status with decoding
+aiedbg -d vek385 reg read 0 3 corestatus       # Read core status by name
+aiedbg -d vek385 reg read 0 3 corecontrol      # Read core control register
+aiedbg -d vek385 reg lookup core event         # Find event-related registers
+aiedbg -d vek385 reg lookup mem dma            # Find memory DMA registers
+```
+
+**Connection methods:**
 ```bash
 # Proxy connection (recommended for AI agents)
-export AIEDBG_PROXY_HOST=farmhost  # e.g., muscaria18
+export AIEDBG_PROXY_HOST=muscaria18
 export AIEDBG_PROXY_PORT=15555
-python3 -m aiedbg --json scan cores    # Routes through proxy automatically
+aiedbg scan cores    # Routes through proxy automatically
 
-# Direct connection with per-command host
-python3 -m aiedbg scan cores --host 10.10.70.10
+# Direct connection
+aiedbg --host 10.10.70.10 scan cores
 
 # Global target specification
-python3 -m aiedbg -t baremetal://10.10.70.10 scan cores
+aiedbg -t baremetal://10.10.70.10 scan cores
 
-# MMIO addressing examples
-python3 -m aiedbg --json reg read-mmio 0x20000332004      # Core status for tile (0,3)
-python3 -m aiedbg --json reg read 0 3 0x32004             # Same register via coordinates
+# XSDB/JTAG backend
+aiedbg -t xsdb://10.23.224.213 -d vek385 scan cores
 ```
-
-### Planned Future Features
-
-**Advanced debugging (NOT YET IMPLEMENTED):**
-- **Tile-based navigation** - `tile 0,3` to switch context per tile
-- **Lock debugging** - `scan locks` to find stuck locks across array
-- **DMA inspection** - `scan dma` for channel status and transfer debugging
-- **Stream switch analysis** - Circuit/packet-switched route debugging
-- **Call stack analysis** - `bt` for backtrace with ELF symbol resolution
-- **Interactive REPL** - Context-aware debugging shell
 
 ---
 
@@ -64,9 +67,9 @@ python3 -m aiedbg --json reg read 0 3 0x32004             # Same register via co
 | Phase | Tool | Purpose | Connection |
 |-------|------|---------|------------|
 | **Deploy** | `aiedbg-deploy` | Load firmware via JTAG | Serial/XSDB |
-| **Debug** | `python3 -m aiedbg` | Inspect AIE state | TCP :5555 |
+| **Debug** | `aiedbg` | Inspect AIE state | TCP :5555 or XSDB |
 
-**Key insight:** JTAG loads firmware, TCP inspects runtime state.
+**Key insight:** JTAG loads firmware, TCP/XSDB inspects runtime state.
 
 ### Network Architecture & TCP Connection Flow
 
@@ -74,7 +77,7 @@ python3 -m aiedbg --json reg read 0 3 0x32004             # Same register via co
 ┌─────────────────────────────────────────────────────────────────────────┐
 │  Your Laptop/Workstation                                                │
 │                                                                         │
-│  python3 -m aiedbg --json tile list                                     │
+│  aiedbg scan cores                                                      │
 │  ↓ Connects to AIEDBG_PROXY_HOST:AIEDBG_PROXY_PORT                      │
 │  ↓ (muscaria18:15555)                                                   │
 │                                                                         │
@@ -106,7 +109,7 @@ python3 -m aiedbg --json reg read 0 3 0x32004             # Same register via co
                             TCP connection over Ethernet          │
                             (10.10.70.10:5555)                    ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  VEK280 Board - Versal ACAP with Dual APU Configuration                 │
+│  VEK280/VEK385 Board - Versal ACAP with Dual APU Configuration          │
 │                                                                         │
 │  ┌─ APU Core 0 (Target 6) ─┐    ┌─ APU Core 1 (Target 7) ───────────┐   │
 │  │ Customer Application    │    │ Debug Server Firmware             │   │
@@ -125,11 +128,12 @@ python3 -m aiedbg --json reg read 0 3 0x32004             # Same register via co
 │  │  ┌─────────────────────────────────────────────────────────┐    │    │
 │  │  │  Row 0: Shim tiles (I/O interfaces)                     │    │    │
 │  │  │  Rows 1-2: Memory tiles (data storage)                  │    │    │
-│  │  │  Rows 3-10: AIE compute cores (304 cores total)         │    │    │
+│  │  │  Rows 3+: AIE compute cores                            │    │    │
 │  │  │                                                         │    │    │
 │  │  │  Each core has:                                         │    │    │
-│  │  │  - Status register 0x32004 (enable, reset, stalls)      │    │    │
-│  │  │  - Memory (up to 256 words readable)                    │    │    │
+│  │  │  - Status registers (enable, reset, stalls)            │    │    │
+│  │  │  - Memory (up to 256 words readable)                   │    │    │
+│  │  │  - Event registers (VEK385/PAL: named + decoded)       │    │    │
 │  │  │  - Lock registers, DMA registers                        │    │    │
 │  │  └─────────────────────────────────────────────────────────┘    │    │
 │  └─────────────────────────────────────────────────────────────────┘    │
@@ -137,7 +141,7 @@ python3 -m aiedbg --json reg read 0 3 0x32004             # Same register via co
 ```
 
 **Connection Flow Summary:**
-1. **Your laptop** runs `python3 -m aiedbg --json scan cores`
+1. **Your laptop** runs `aiedbg scan cores`
 2. **aiedbg CLI** connects to `muscaria18:15555` (proxy)
 3. **Proxy** forwards request to `10.10.70.10:5555` (board)
 4. **Debug server** processes request and reads AIE registers
@@ -146,259 +150,227 @@ python3 -m aiedbg --json reg read 0 3 0x32004             # Same register via co
 
 ---
 
-## Complete Setup Process
+## Device-Specific Capabilities
 
-### What `aiedbg-setup --board vek280-4` Does
+### Legacy Devices (VCK190, VEK280)
+- **Numeric addressing only**: Use hex addresses like `0x32004`
+- **Basic core status**: Standard register decoding
+- **Standard commands**: All base functionality available
 
-**One command automates this entire flow:**
+### Enhanced Devices (VEK385, PAL)
+- **Named register access**: Use `eventstatus0`, `corestatus`, `corecontrol`
+- **Event decoding**: Automatic interpretation of active events
+- **Fuzzy lookup**: `reg lookup` command for register discovery
+- **Enhanced JSON**: Includes register names and event details
 
-| Step | Manual Commands | What it Does |
-|------|-----------------|--------------|
-| **1. Farm Discovery** | `/proj/systest/bin/cluster-ping vek280` | Find which farm host controls vek280-4 → muscaria18 |
-| **2. Console Monitor** | `ssh muscaria18; /opt/systest/common/bin/systest-client; connect com0` | Watch board startup messages |
-| **3. Build Proxy** | `scp proxy/proxy.c muscaria18:~/aiedbg_proxy.c; gcc -o ~/aiedbg-tcp-forward ~/aiedbg_proxy.c` | Compile TCP forwarder on farm |
-| **4. Start Proxy** | `~/aiedbg-tcp-forward 15555 10.10.70.10 5555 &` | Launch background tunnel: laptop→farm→board |
-| **5. Deploy Debug Server** | `aiedbg-deploy --board vek280-4` | Upload debug firmware to board's second APU core |
-| **6. Test Connection** | `python3 -m aiedbg --json tile list` | Verify end-to-end debugging works |
+### Device Configuration Matrix
 
-### Why the Proxy is Needed
-
-**Problem:** Your laptop cannot directly connect to the board
-- Board is on isolated lab network (10.10.70.x)
-- Only farm computers can reach boards via Ethernet
-- Your laptop can reach farm computers via SSH
-
-**Solution:** TCP tunnel through the farm computer
-```
-Laptop ─SSH─> Farm Host ─Ethernet─> Board
-       :15555        :15555 → :5555
-```
-
-**Proxy Code:** Simple C program (`proxy/proxy.c`) that:
-- Listens on port 15555
-- Forwards all data to board:5555
-- Enables transparent debugging from your laptop
-
-### Automated vs Manual Setup
-
-**Automated (recommended):**
-```bash
-aiedbg-setup --board vek280-4    # All steps in one command
-export AIEDBG_PROXY_HOST=muscaria18
-export AIEDBG_PROXY_PORT=15555
-python3 -m aiedbg --json scan cores
-```
-
-**Manual (for troubleshooting):**
-```bash
-# Step by step (see buildfromsrc.md for complete commands)
-FARM_HOST=$(/proj/systest/bin/cluster-ping vek280 | grep vek280-4 | awk '{print $2}')
-ssh $FARM_HOST  # Build and start proxy manually
-aiedbg-deploy --board vek280-4  # Deploy debug server
-export AIEDBG_PROXY_HOST=$FARM_HOST
-export AIEDBG_PROXY_PORT=15555
-python3 -m aiedbg --json tile list  # Test connection
-```
+| Device | Columns | Rows | Register Dir | Core Status Offset | Named Registers |
+|--------|---------|------|--------------|-------------------|-----------------|
+| VCK190 | 50 | 9 | None | 0x00032004 | ❌ |
+| VEK280 | 38 | 11 | None | 0x00032004 | ❌ |
+| VEK385 | 38 | 7 | aie2ps | 0x00038004 | ✅ |
+| PAL | 12 | 7 | aie2ps | 0x00038004 | ✅ |
 
 ---
 
-## Binary Protocol (What Works Now)
+## Binary Protocol Implementation
 
 The debug server implements 4 opcodes over TCP port 5555:
 
-| Opcode | Function | CLI Command | What it reads |
+| Opcode | Function | CLI Commands | What it reads |
 |--------|----------|-------------|---------------|
 | 0x01 | Device info | `tile list` | Device geometry (rows, cols) |
 | 0x02 | Register read | `reg read`, `scan cores` | 32-bit register at tile coordinate |
 | 0x03 | Register write | `reg write` | 32-bit register write |
 | 0x04 | Memory read | `mem read` | Tile memory (≤256 words) |
 
+**Additional features:**
+- **DMA scanning**: `scan dma` reads multiple event status registers
+- **Named resolution**: VEK385/PAL resolve register names to addresses
+- **Event decoding**: Automatic interpretation of event status registers
+
 **Wire format:** Length-prefixed binary frames, little-endian
 **Host output:** JSON with `--json` flag for AI agent consumption
 
-### Current Core Status Analysis
+---
 
-The most useful current feature is core status analysis via register 0x32004:
+## Core Register Analysis
+
+### Primary Diagnostic Registers
+
+**Core Status (all devices):**
+- **VCK190/VEK280**: `0x32004`
+- **VEK385/PAL**: `0x38004` or `corestatus`
+
+**Event Status (VEK385/PAL enhanced):**
+- **`eventstatus0`**: Core memory module events with automatic decoding
+- **`0x340C0`**: Enable event register (0=clean, >0=active events)
 
 **Decoded flags (from `aiedbg/core_status.py`):**
 - Enable (bit 0), Reset (bit 1)
 - Memory_Stall (bits 2-5: N/S/E/W directions)
 - Lock_Stall (bits 6-9: N/S/E/W directions)
-- Debug_Halt, Error_Halt, Core_Done, ECC_Error_Stall, etc.
+- Debug_Halt, Error_Halt, Core_Done, ECC_Error_Stall
 
-**Example output:**
+**Example VEK385 enhanced output:**
 ```json
 {
-  "command": "scan cores",
-  "cores": [
-    {
-      "col": 0, "row": 3,
-      "state": "reset",
-      "core_status_reg": 2,
-      "flags": ["Reset"]
-    }
-  ]
+  "command": "reg read",
+  "col": 0, "row": 3,
+  "register_name": "eventstatus0",
+  "value": 2048,
+  "value_hex": "0x00000800",
+  "event_decode": {
+    "module_type": "core",
+    "events": [[11, "DMA_S2MM_0_finished_burst"]],
+    "formatted": "[core] reg=0x00000800 (1 events active)\n  bit  11  DMA_S2MM_0_finished_burst"
+  }
 }
 ```
 
 ---
 
-## VEK280 AIE Array Layout
-
-**Typical VEK280 geometry (verified via `tile list`):**
-- **38 columns × 11 rows = 418 total tiles**
-- **Row 0:** Shim tiles (I/O interface)
-- **Rows 1-2:** MemTiles (memory hierarchy)
-- **Rows 3-10:** AIE compute cores (304 cores)
-
-**Coordinate system:** (col, row) where col=0-37, row=0-10
-
-### VEK280 Board Compatibility
-
-**Working Engineering Boards:**
-- vek280-1, vek280-3, vek280-4, vek280-5 (tested and working)
-
-**Known Issues:**
-- **vek280-2**: Ethernet PHY autonegotiation failure (hardware fault)
-- **vek280-6+**: Production boards may require different BOOT.BIN (compatibility issues)
-
----
-
 ## Debugging Workflow
 
-### Option 1: Automated Setup (RECOMMENDED)
+### Automated Setup (RECOMMENDED)
 ```bash
-# Combined proxy + debug server setup (ResNet flow a-e)
+# Complete proxy and debug server setup
 aiedbg-setup --board vek280-4
 
-# Sets up:
-# - Farm host discovery
-# - Console monitoring
-# - Proxy build and deployment
-# - Debug server to target 7
-# - Network verification + connection test
+# Environment automatically configured:
+# AIEDBG_PROXY_HOST=muscaria18
+# AIEDBG_PROXY_PORT=15555
+# Connection tested and verified
 ```
 
-### Option 2: Full Board Deployment (when needed)
+### VEK385 Board Connection
 ```bash
-# Complete deployment: BOOT.BIN + customer app + debug server
-aiedbg-deploy --board vek280-4 --boot-bin ~/Vek280BOOT.BIN --customer-elf ~/vek280.elf
-# Deploys: tar 11 (BOOT.BIN), tar 6 (customer app), tar 7 (debug server)
-
-# Then set up proxy manually (see buildfromsrc.md for steps)
+# VEK385 only supports XSDB/JTAG connection (debug server elf not supported)
+aiedbg -t xsdb://10.23.224.213 -d vek385 scan cores
+aiedbg -t xsdb://HOST:3121 -d vek385 tile list
+aiedbg -t xsdb://HOST -d vek385 reg read 0 3 corestatus
 ```
 
-### Option 3: Debug Server Only (board already deployed)
+### VEK280 Board Deployment Options
 ```bash
-# Attach debug server only (if board already has BOOT + customer ELF)
+# Option 1: Complete deployment with BOOT.BIN, customer app, and debug server
+aiedbg-deploy --board vek280-4 \
+  --boot-bin ~/Vek280BOOT.BIN \
+  --customer-elf ~/vek280.elf \
+  --com0-seconds 30 \
+  --keep-alive
+
+# Option 2: Debug server only (board already running)
 aiedbg-deploy --board vek280-4
-# Deploys: tar 7 (debug server only)
-
-# Then set up proxy manually
 ```
 
-### Environment Configuration
+### Systematic Debugging Process
 ```bash
-# Automatically set by aiedbg-setup or configure manually:
-export AIEDBG_PROXY_HOST=farmhost  # e.g., muscaria18
-export AIEDBG_PROXY_PORT=15555
-export AIEDBG_NO_TIMEOUT=1
-export BOARD_TYPE=VEK280
-export BOARD_IP=10.10.70.10
-```
+# Phase 1: Device discovery
+aiedbg --json tile list
 
-### Connection Verification
-```bash
-# aiedbg-setup automatically tests the connection by:
-# 1. Setting AIEDBG_PROXY_HOST and AIEDBG_PROXY_PORT environment variables
-# 2. Running: python3 -m aiedbg --json tile list
-# 3. Verifying the command succeeds (return code 0)
-#
-# This tests the full chain: aiedbg → proxy → debug server → AIE hardware
-```
+# Phase 2: System-wide survey
+aiedbg --json scan cores
+aiedbg --json scan dma
 
-### Using aiedbg Commands (after setup)
-```bash
-# Phase 1: Get device architecture
-python3 -m aiedbg --json tile list
+# Phase 3: Targeted analysis (VEK385 example)
+aiedbg -d vek385 reg read 0 3 corestatus
+aiedbg -d vek385 reg read 0 3 eventstatus0
 
-# Phase 2: Survey all core states
-python3 -m aiedbg --json scan cores
+# Phase 4: Register discovery (VEK385/PAL)
+aiedbg -d vek385 reg lookup core event
+aiedbg -d vek385 reg lookup mem dma
 
-# Phase 3: Targeted register analysis
-python3 -m aiedbg --json reg read 0 3 0x32004    # Specific tile
-python3 -m aiedbg --json mem read 0 3 0x0 16     # Memory inspection
+# Phase 5: Memory inspection
+aiedbg mem read 0 3 0x0 16
 ```
 
 ---
 
-## What's Missing (Future Implementation)
+## Board Compatibility
 
-### Advanced Register Knowledge
+### VEK280 Engineering Boards
+**Working boards:** vek280-1, vek280-3, vek280-4, vek280-5
+**Known issues:**
+- **vek280-2**: Ethernet PHY failure
+- **vek280-6+**: Production boards may need different BOOT.BIN
 
-**Current limitation:** Only 0x32004 (core status) is fully decoded. Future work requires:
-- Lock register addresses and decode logic
-- DMA register addresses and channel status decode
-- Stream switch register addresses and routing decode
-- Program counter and stack pointer registers
-
-### Interactive Debugging
-
-**Planned features:**
-```bash
-# Future tile-context debugging (NOT IMPLEMENTED)
-aiedbg> tile 0,3           # Switch to specific tile context
-tile(0,3)> locks           # Show lock status for this tile
-tile(0,3)> dma             # Show DMA channels for this tile
-tile(0,3)> bt              # Show call stack for this tile
-```
-
-### Knowledge Layer Architecture (Future)
-
-```
-                    ┌─────────────────────┐
-                    │  Knowledge layer    │
-                    │  - lock_decoder     │
-                    │  - dma_decoder      │
-                    │  - elf_resolver     │
-                    └─────────┬───────────┘
-                              │
-              ┌────────────────────────┐
-              │   Backend interface    │
-              │   read_reg / write_reg │
-              │   read_mem             │
-              └───────┬────────────────┘
-                      │
-         ┌────────────┴─────────────┐
-         ▼                          ▼
-┌─────────────────┐    ┌─────────────────────┐
-│  Baremetal TCP  │    │  Future: xsdb/QEMU  │
-│  (current)      │    │  (not implemented)  │
-│  port 5555      │    │                     │
-└─────────────────┘    └─────────────────────┘
-```
+### VEK385 Support
+- **Enhanced debugging capabilities** with named registers and event decoding
+- **XSDB/JTAG connection only** (debug server elf not supported)
+- **Enhanced features**: `reg lookup`, named register access, automatic event interpretation
+- **Device type required**: Must specify `-d vek385` for proper register resolution
 
 ---
 
 ## Current Use Cases
 
-**What works well today:**
-1. **Systematic failure analysis** - Use `scan cores` to identify stuck/failed tiles
-2. **Hardware state validation** - Verify AIE cores are in expected state after deployment
-3. **Pattern recognition** - Distinguish systematic vs isolated failures across tile array
-4. **AI agent integration** - JSON output enables automated diagnosis
+### Systematic Debugging (AI Agents)
+```bash
+# Always use JSON for machine-readable output
+aiedbg --json scan cores | jq '.cores[] | select(.state != "reset")'
+aiedbg --json scan dma | jq '.tiles[] | select(.channels | values[] | .active_events | length > 0)'
 
-**What requires future work:**
-1. **Lock debugging** - Finding deadlocks and contention
-2. **DMA analysis** - Transfer status and bottleneck identification
-3. **Stream routing** - Circuit/packet switch configuration debugging
-4. **Call stack analysis** - Runtime execution tracing with symbols
+# VEK385 enhanced analysis
+aiedbg --json -d vek385 reg read 0 3 eventstatus0 | jq '.event_decode'
+```
+
+### Hardware Validation
+1. **Core state verification** - Ensure cores reach expected states
+2. **Event monitoring** - Track AIE hardware events during execution
+3. **Pattern recognition** - Distinguish systematic vs isolated failures
+4. **DMA analysis** - Monitor data transfer status and completion
+
+### Development Debugging
+- **Register exploration** - Use named registers for readable debugging
+- **Event correlation** - Connect software actions to hardware events
+- **Memory inspection** - Validate data placement and computation results
 
 ---
 
 ## Summary
 
-**aiedbg today:** Low-level register access tool with good core status analysis
-**aiedbg future:** Comprehensive AIE debugging environment with domain knowledge
+**aiedbg current capabilities:**
+- Complete device support across VCK190/VEK280/VEK385/PAL platforms
+- Enhanced VEK385/PAL features with named registers and event decoding
+- Dual backend support (TCP baremetal + XSDB/JTAG)
+- Real-time visualization with aieshow
+- Comprehensive DMA status monitoring
+- AI agent optimized with JSON output and proxy infrastructure
 
-The current implementation provides a solid foundation for systematic AIE debugging, especially for AI agents that can interpret register patterns and provide systematic analysis.
+**Architecture benefits:**
+- Non-invasive debugging (separate APU core)
+- Systematic analysis across entire AIE arrays
+- Persistent proxy connections for automation
+- Device-specific optimizations (enhanced features where supported)
+
+---
+
+## Next Steps (Not Yet Implemented)
+
+The following features are planned for future implementation:
+
+### 1. Interactive REPL and Long-Running CLI
+- **Interactive debugging shell** with tile context switching
+- **Long-running CLI session** with persistent state
+- **Tile-based navigation** - `tile 0,3` to switch context per tile
+
+### 2. Core Call Stack and Memory Analysis
+- **Call stack analysis** with ELF symbol resolution cooperation
+- **Integration with aiecompiler output** for source-level debugging
+- **Memory pattern analysis** with compiler correlation
+
+### 3. Lock Analysis
+- **Lock debugging** - systematic detection of deadlocks and contention
+- **Lock state visualization** across AIE tile array
+- **Lock acquisition patterns** and timing analysis
+
+### 4. Advanced DMA Analysis
+- **DMA transfer timing** and performance monitoring
+- **Data size tracing** with transfer completion tracking
+- **DMA bottleneck identification** and optimization guidance
+- **Stream routing analysis** - circuit/packet switch configuration debugging
+
+**Current Status**: These features require additional firmware capabilities and host-side knowledge layers. The existing register access and binary protocol provide the foundation for these advanced debugging features.
+
