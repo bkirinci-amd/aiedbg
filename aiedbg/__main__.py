@@ -51,6 +51,12 @@ from aiedbg.tile_map import enumerate_tiles
 
 _KIND_LABEL = {"shim": "Shim", "memtile": "MemTile", "aie": "AIE", "unknown": "Unknown"}
 
+def _announce_connection(host: str, port: int, as_json: bool = False) -> None:
+    """Announce the active connection details to stderr (unless JSON mode)."""
+    if not as_json:
+        proxy_port = os.environ.get("AIEDBG_PROXY_PORT", "15555")
+        print(f"[Using proxy farm host: {host} (baremetal://{host}:{proxy_port})]", file=sys.stderr)
+
 
 def parse_device_spec(device_spec: str | None) -> tuple[str | None, str | None]:
     """Parse device specification into (device_type, board_name).
@@ -549,6 +555,11 @@ def _run_xsdb(args: argparse.Namespace, host: str, port: int, device_type: str) 
     if not device_type:
         print("aiedbg: device type required for XSDB backend (use --device)", file=sys.stderr)
         return 1
+
+    # Announce XSDB connection before creating backend
+    if not args.json:
+        print(f"[Using XSDB farm host: {host} (xsdb://{host}:{port})]", file=sys.stderr)
+
     with XsdbBackend(host, port, device_type=device_type) as be:
         if args.command == "tile" and args.tile_action == "list":
             info = be.get_device_info()
@@ -992,6 +1003,7 @@ Status Indicators:
 
         if args.command == "tile" and args.tile_action == "list":
             info = get_device_info(host, port)
+            _announce_connection(host, port, args.json)
             cfg = DEVICE_CONFIGS[device_type]
             info = DeviceInfo(num_rows=cfg["rows"], num_cols=cfg["cols"], backend_id=info.backend_id)
             tiles = enumerate_tiles(info.num_cols, info.num_rows)
@@ -999,6 +1011,7 @@ Status Indicators:
             return 0
         if args.command == "scan" and args.scan_action == "cores":
             info = get_device_info(host, port)
+            _announce_connection(host, port, args.json)
             cfg = DEVICE_CONFIGS[device_type]
             info = DeviceInfo(num_rows=cfg["rows"], num_cols=cfg["cols"], backend_id=info.backend_id)
             tiles = enumerate_tiles(info.num_cols, info.num_rows)
@@ -1021,6 +1034,7 @@ Status Indicators:
             )
 
             info = get_device_info(host, port)
+            _announce_connection(host, port, args.json)
             cfg = DEVICE_CONFIGS[device_type]
             info = DeviceInfo(num_rows=cfg["rows"], num_cols=cfg["cols"], backend_id=info.backend_id)
             tiles = enumerate_tiles(info.num_cols, info.num_rows)
@@ -1032,6 +1046,8 @@ Status Indicators:
                 resolved_addr, event_decode_type = _resolve_register_address(
                     args.col, args.row, args.addr, device_type
                 )
+                # Make a quick connection to announce it (read_reg will use the same connection)
+                _announce_connection(host, port, args.json)
                 v = read_reg(host, port, args.col, args.row, resolved_addr)
 
                 # Decode events if this is an event status register
@@ -1090,6 +1106,7 @@ Status Indicators:
                             print(formatted_output)
                 return 0
             if args.reg_action == "read-mmio":
+                _announce_connection(host, port, args.json)
                 v = read_reg_mmio(host, port, args.mmio_addr)
                 if args.json:
                     _json_print(
@@ -1105,6 +1122,7 @@ Status Indicators:
                     print(f"0x{v:08x}")
                 return 0
             if args.reg_action == "write":
+                _announce_connection(host, port, args.json)
                 v = write_reg(host, port, args.col, args.row, args.addr, args.value)
                 if args.json:
                     _json_print(
@@ -1124,6 +1142,7 @@ Status Indicators:
                     print(f"readback=0x{v:08x}")
                 return 0
             if args.reg_action == "write-mmio":
+                _announce_connection(host, port, args.json)
                 v = write_reg_mmio(host, port, args.mmio_addr, args.value)
                 if args.json:
                     _json_print(
@@ -1141,6 +1160,7 @@ Status Indicators:
                     print(f"readback=0x{v:08x}")
                 return 0
         if args.command == "mem" and args.mem_action == "read":
+            _announce_connection(host, port, args.json)
             words = read_mem(host, port, args.col, args.row, args.addr, args.nwords)
             if args.json:
                 _json_print(
@@ -1161,6 +1181,9 @@ Status Indicators:
             return 0
 
         if args.command == "show":
+            # Announce connection for show commands
+            _announce_connection(host, port, args.json)
+
             # Construct aieshow command and delegate
             aieshow_cmd = ["python3", "-m", "aiedbg.aieshow"]
 
