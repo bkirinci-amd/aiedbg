@@ -39,7 +39,7 @@ aiedbg-deploy --board vek280-4 \
 ### Method 1: TCP Debug Server (for vek280)
 ```bash
 # Debug server and proxy setup
-aiedbg-setup --board vek280-4   # By board name, reccomend using vek280-4 with aiedebug
+aiedbg-setup --board vek280-4  # By board name, reccomend using vek280-4 with aiedebug
 # Keep terminal open
 
 # To use commands manually, open new terminal cd aiedbg and:
@@ -52,26 +52,14 @@ aiedbg -d vek280 show dmaevent                # Live DMA event status grid (5s r
 aiedbg -d vek280 show dmastatus               # Live DMA register status grid (5s refresh)
 ```
 
-#### Manual Debug Server Re-Deployment
-If aiedbg commands timeout, can either manually deploy debug server on A72 core #1 or use Method 2 backup XSDB connection:
-
-```bash
-# Terminal 1: Board control and debug server deployment
-/proj/systest/bin/systest vek280-4
-power 0
-power 1
-xsdb
-tar 7                               # Target A72 core #1
-device program /path/to/debug/server.elf
-```
-
-### Method 2: XSDB/JTAG (use for VEK385, or if Method 1 elf has deployment timeout issues)
+### Method 2: XSDB/JTAG (use for VEK385, or if Method 1 aiedbg has deployment timeout issues)
 Direct JTAG access via hw_server. No debug server ELF needed.
 
-Instead of conn, hw_server must be set up like: (done automatically with aiedbg-deploy)
+If setting up board manually, Instead of conn, hw_server must be set up like:
 ```bash
 hw_server -stcp:0.0.0.0:3121 & 
 connect -url TCP:127.0.0.1:3121
+# Done automatically with aiedbg-deploy
 ```
 
 # Setup local environment in new terminal
@@ -82,7 +70,7 @@ export AIEDBG_TARGET=xsdb://muscaria18:3121
 
 #### CLI
 ```bash
-# Basic operations (38x7 device geometry)
+# Basic operations
 aiedbg -d vek385 tile list                    # Device geometry (38x7)
 aiedbg -d vek385 scan cores                   # Core status survey
 aiedbg -d vek385 scan dma                     # DMA status survey

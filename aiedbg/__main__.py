@@ -891,40 +891,11 @@ Connection:
 
     p_show = sub.add_parser("show", help="Real-time visualization: live core status grid and DMA monitoring",
                              epilog="""
-Real-time Visualization Modes:
-  cores                                  Live core status grid with color-coded states
-  dmaevent                               Live DMA event status grid showing event activity
-  dmastatus                              Live DMA register status grid showing channel states
-
-Display Features:
-  - Refreshes automatically every 5 seconds (customizable with -i)
-  - Color-coded status indicators for easy identification
-  - Grid layout showing all tiles across the AIE array
-  - Consistent boxed format for both DMA visualization modes
-  - Ctrl-C to exit cleanly
-
-Connection Options:
-  Use standard aiedbg connection options:
-  -t TARGET    Specify baremetal:// or xsdb:// connection
-  -d DEVICE    Specify device type (required)
-
 Examples:
-
-Core Status Visualization:
-  aiedbg -d vek280 show cores                   # Basic core status (5s refresh)
-  aiedbg -d vek280 show cores -i 2              # Core status with 2-second refresh
-  aiedbg -d vek385 show cores                   # VEK385 with enhanced features
-  aiedbg -t xsdb://HOST:3121 -d vek280 show cores  # XSDB connection
-
-DMA Event Status (from event registers):
-  aiedbg -d vek280 show dmaevent                # Basic DMA event visualization
-  aiedbg -d vek280 show dmaevent -i 1           # Fast refresh (1s) for active debugging
-  aiedbg -d vek385 show dmaevent                # VEK385 with event decoding
-
-DMA Register Status (from status registers):
-  aiedbg -d vek280 show dmastatus               # DMA register status visualization
-  aiedbg -d vek280 show dmastatus -i 3          # 3-second refresh interval
-  aiedbg -d vek385 show dmastatus               # VEK385 with enhanced status info
+  aiedbg -d vek280 show cores                   # Live core status grid
+  aiedbg -d vek280 show dmaevent                # Live DMA event status grid
+  aiedbg -d vek280 show dmastatus               # Live DMA status grid
+  aiedbg -d vek280 show cores -i 10             # 10-second refresh interval
 
 Status Indicators:
   Core Status: DI=disabled, EN=enabled, DO=done, ST=stalled, EH=error_halt, DH=debug_halt, RS=reset

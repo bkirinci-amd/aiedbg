@@ -188,10 +188,15 @@ def run_deploy(args: argparse.Namespace) -> int:
                 [
                     "--boot-bin",
                     str(Path(args.boot_bin).expanduser().resolve()),
-                    "--customer-elf",
-                    str(Path(args.customer_elf).expanduser().resolve()),
                 ]
             )
+            if args.customer_elf is not None:
+                cmd.extend(
+                    [
+                        "--customer-elf",
+                        str(Path(args.customer_elf).expanduser().resolve()),
+                    ]
+                )
             if args.elf is not None:
                 cmd.extend(["--elf", str(Path(args.elf).expanduser().resolve())])
         else:
@@ -220,6 +225,7 @@ def run_deploy(args: argparse.Namespace) -> int:
         cmd.extend(["--board-ip", args.board_ip])
         if getattr(args, "keep_alive", False):
             cmd.append("--keep-alive")
+
 
     print("[lab_deploy_cli] Running:", " ".join(cmd), flush=True)
 
