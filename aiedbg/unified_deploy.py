@@ -122,6 +122,7 @@ def main() -> int:
         epilog="""
 Common workflows:
   aiedbg-deploy --board DEVICE-N --boot-bin ~/DeviceBOOT.BIN --customer-elf ~/app.elf --com0-seconds 30 --keep-alive
+  aiedbg-deploy --board DEVICE-N --boot-bin ~/SelfContainedBOOT.BIN --com0-seconds 30 --keep-alive
         """,
     )
     # Essential options (commonly used)
@@ -139,13 +140,13 @@ Common workflows:
         "--boot-bin",
         type=Path,
         default=None,
-        help="BOOT.BIN (use with --customer-elf; omit both = attach debug server only)",
+        help="BOOT.BIN (use with --customer-elf, or alone for self-contained BOOT.BIN)",
     )
     essential.add_argument(
         "--customer-elf",
         type=Path,
         default=None,
-        help="Customer A72 ELF (with --boot-bin)",
+        help="Customer application A72 ELF",
     )
     essential.add_argument(
         "--com0-seconds",
@@ -158,6 +159,13 @@ Common workflows:
         "--keep-alive",
         action="store_true",
         help="Wait for Enter before exit (keeps reservation)",
+    )
+    essential.add_argument(
+        "--apu-core",
+        type=int,
+        choices=[0, 1],
+        default=None,
+        help="Force deployment on specific A72 core (0 or 1). Use 1 to avoid conflicts with user applications running on core 0.",
     )
     # Keep essential advanced options for functionality but don't show in help
     p.add_argument("--customer-only", action="store_true", help=argparse.SUPPRESS)
@@ -238,9 +246,11 @@ Common workflows:
         com0_user=args.com0_user,
         com0_live=args.com0_live,
         keep_alive=bool(getattr(args, "keep_alive", False)),
+        apu_core=getattr(args, "apu_core", None),
     )
-    if (args.boot_bin is not None) ^ (args.customer_elf is not None):
-        p.error("--boot-bin and --customer-elf must be given together, or omit both for attach-only.")
+    # Allow --boot-bin alone (self-contained BOOT.BIN) or both together, but not --customer-elf alone
+    if args.customer_elf is not None and args.boot_bin is None:
+        p.error("--customer-elf requires --boot-bin.")
     return int(mod.run_deploy(ns))
 
 
