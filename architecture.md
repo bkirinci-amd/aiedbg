@@ -14,72 +14,80 @@ This document explains what **aiedbg** can do NOW, how the system is structured,
 - **VEK385** (AIE Gen2) - 38×7 tiles, **enhanced with named registers and event decoding**
 - **PAL** (AIE Gen2) - 12×7 tiles, **enhanced with named registers and event decoding**
 
-**Commands that work NOW:**
+**Commands that work NOW (consistent -d board syntax for all methods):**
 ```bash
-# Core functionality
-aiedbg tile list                    # Device geometry and tile layout
-aiedbg scan cores                   # Core status survey across all AIE tiles
-aiedbg scan dma                     # DMA channel status and events
-aiedbg reg read COL ROW ADDR        # Register access (hex or named)
-aiedbg reg write COL ROW ADDR VALUE # Register modification
-aiedbg reg lookup SCOPE REGISTER   # Named register search (VEK385/PAL only)
-aiedbg mem read COL ROW ADDR SIZE   # Tile memory inspection
+# Core functionality - works with both Method 1 (TCP) and Method 2 (XSDB)
+aiedbg -d vek280 tile list                    # Device geometry and tile layout
+aiedbg -d vek280 scan cores                   # Core status survey across all AIE tiles
+aiedbg -d vek280 scan dma                     # DMA channel status and events
+aiedbg -d vek280 reg read COL ROW ADDR        # Register access (hex or named)
+aiedbg -d vek280 reg write COL ROW ADDR VALUE # Register modification
+aiedbg -d vek385 reg lookup SCOPE REGISTER   # Named register search (VEK385/PAL only)
+aiedbg -d vek280 mem read COL ROW ADDR SIZE   # Tile memory inspection
 
-# Real-time visualization
-aieshow cores                       # Live core status grid
-aieshow dmaevent                    # Live DMA event visualization
-aieshow dmastatus                   # Live DMA status visualization
+# Real-time visualization with clean Ctrl-C exit
+aiedbg -d vek280 show cores                   # Live core status grid
+aiedbg -d vek280 show dmaevent                # Live DMA event visualization
+aiedbg -d vek280 show dmastatus               # Live DMA status visualization
 ```
 
 **VEK385/PAL Enhanced Features:**
 ```bash
-# Named register access with event decoding
-aiedbg -d vek385 reg read 0 3 eventstatus0     # Read event status with decoding
-aiedbg -d vek385 reg read 0 3 corestatus       # Read core status by name
-aiedbg -d vek385 reg read 0 3 corecontrol      # Read core control register
+# Named register access with enhanced readable output format
+aiedbg -d vek385 reg read 0 3 eventstatus0     # Enhanced: ----0x340C0 --- EVENTSTATUS0-- 0x00000800
+aiedbg -d vek385 reg read 0 3 corestatus       # Enhanced: ----0x38004 --- CORESTATUS-- 0x00000002
+aiedbg -d pal reg read 3 0 mm2sstatus0         # Enhanced: ----0x8001C --- MM2SSTATUS0-- 0x00800010
 aiedbg -d vek385 reg lookup core event         # Find event-related registers
 aiedbg -d vek385 reg lookup mem dma            # Find memory DMA registers
 ```
 
-**Connection methods:**
+**Connection Methods:**
 ```bash
-# Proxy connection (recommended for AI agents)
+# Method 1: TCP/Baremetal Backend with Debug Server
+# (Requires debug server firmware running on board APU Core 1)
 export AIEDBG_PROXY_HOST=muscaria18
 export AIEDBG_PROXY_PORT=15555
 aiedbg scan cores    # Routes through proxy automatically
 
-# Direct connection
-aiedbg --host 10.10.70.10 scan cores
-
-# Global target specification
+# Direct TCP connection (if no proxy)
 aiedbg -t baremetal://10.10.70.10 scan cores
 
-# XSDB/JTAG backend
-aiedbg -t xsdb://10.23.224.213 -d vek385 scan cores
+# Method 2: XSDB Backend (Through existing XSDB session)
+# (Reads AIE registers directly via JTAG, no debug server needed)
+aiedbg -t xsdb://muscaria18:3121 -d vek280 scan cores
+aiedbg -t xsdb://HOST:3121 -d vek385 scan cores
 ```
 
 ---
 
 ## System Architecture
 
-### Two-Phase Operation
+### Two Connection Methods for AIE Debugging
+
+aiedbg supports **two independent connection methods** to access AIE hardware:
+
+| Method | Protocol | Prerequisites | Use Cases |
+|--------|----------|---------------|-----------|
+| **Method 1: TCP/Baremetal** | TCP Binary Protocol | Debug server running on board | Automated debugging, AI agents, production |
+| **Method 2: XSDB Backend** | JTAG Register Access | Active XSDB session | Development, immediate debugging, no firmware setup |
+
+### Two-Phase Operation (Method 1 only)
 
 | Phase | Tool | Purpose | Connection |
 |-------|------|---------|------------|
 | **Deploy** | `aiedbg-deploy` | Load firmware via JTAG | Serial/XSDB |
 | **Debug** | `aiedbg` | Inspect AIE state | TCP :5555 or XSDB |
 
-**Key insight:** JTAG loads firmware, TCP/XSDB inspects runtime state.
+**Key insight:** Method 1 needs setup phase, Method 2 works with existing XSDB.
 
-### Network Architecture & TCP Connection Flow
+### Method 1: TCP/Baremetal Connection Architecture
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
 │  Your Laptop/Workstation                                                │
 │                                                                         │
-│  aiedbg scan cores                                                      │
-│  ↓ Connects to AIEDBG_PROXY_HOST:AIEDBG_PROXY_PORT                      │
-│  ↓ (muscaria18:15555)                                                   │
+│  aiedbg -t baremetal://muscaria18:15555 scan cores                      │
+│  ↓ TCP Binary Protocol v1.2                                            │
 │                                                                         │
 │  ┌─────────────────────────────────────────────────────────────────┐    │
 │  │  JSON output for AI agents:                                     │    │
@@ -87,66 +95,102 @@ aiedbg -t xsdb://10.23.224.213 -d vek385 scan cores
 │  │  {"command": "scan cores", "cores": [...]}                      │    │
 │  └─────────────────────────────────────────────────────────────────┘    │
 └─────────────────────────────────────────────────────────────────┼───────┘
-                                                                  │
-                                 TCP connection                   │
-                                                                  ▼
+                                 TCP connection                    │
+                                                                   ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  Farm Host (muscaria18) - x86 Linux computer                            │
-│                                                                         │
-│  aiedbg-tcp-forward process (runs in background):                       │
+│  Farm Host (muscaria18) - Proxy Server                                  │
 │  ┌─────────────────────────────────────────────────────────────────┐    │
-│  │  • Listens on port 15555                                        │    │
-│  │  • Accepts connection from your laptop                          │    │
-│  │  • Forwards all data to board:5555                              │    │
-│  │  • Acts as transparent TCP relay/tunnel                         │    │
+│  │  proxy.c listening on :15555                                    │    │
+│  │  • Forwards to board 10.10.70.10:5555                          │    │
+│  │  • Transparent TCP relay                                        │    │
 │  └─────────────────────────────────────────────────────────────────┘    │
-│                                                                         │
-│  Built from proxy/proxy.c:                                              │
-│  gcc -o ~/aiedbg-tcp-forward ~/aiedbg_proxy.c                           │
-│  ~/aiedbg-tcp-forward 15555 10.10.70.10 5555 &                          │
 └─────────────────────────────────────────────────────────────────┼───────┘
-                                                                  │
-                            TCP connection over Ethernet          │
-                            (10.10.70.10:5555)                    ▼
+                            TCP over Ethernet                     │
+                                                                   ▼
 ┌─────────────────────────────────────────────────────────────────────────┐
-│  VEK280/VEK385 Board - Versal ACAP with Dual APU Configuration          │
+│  VEK280 Board - Dual APU Setup (Method 1)                               │
 │                                                                         │
 │  ┌─ APU Core 0 (Target 6) ─┐    ┌─ APU Core 1 (Target 7) ───────────┐   │
-│  │ Customer Application    │    │ Debug Server Firmware             │   │
-│  │ (your AIE program)      │    │                                   │   │
-│  │                         │    │ • lwIP TCP/IP stack               │   │
-│  │ Runs on AIE array:      │    │ • TCP server on port 5555         │   │
-│  │ - Computes/algorithms   │    │ • Binary protocol handler         │   │
-│  │ - May have bugs/issues  │    │ • XAie driver interface           │   │
-│  └─────────────────────────┘    │ • MMIO register access to AIE     │   │
+│  │ ResNet-18 Application   │    │ Debug Server Firmware             │   │
+│  │ (your problematic code) │    │ • TCP server port :5555           │   │
+│  │ Running & may be hung   │    │ • Binary protocol handler         │   │
+│  └─────────────────────────┘    │ • Direct AIE register access      │   │
 │                                 └────────────────┼──────────────────┘   │
-│                                                  │ Direct hardware      │
-│                                                  │ register access      │
+│                                                  │ Hardware access      │
 │                                                  ▼                      │
 │  ┌─────────────────────────────────────────────────────────────────┐    │
-│  │  AIE Array (AI Engine tiles)                                    │    │
-│  │  ┌─────────────────────────────────────────────────────────┐    │    │
-│  │  │  Row 0: Shim tiles (I/O interfaces)                     │    │    │
-│  │  │  Rows 1-2: Memory tiles (data storage)                  │    │    │
-│  │  │  Rows 3+: AIE compute cores                            │    │    │
-│  │  │                                                         │    │    │
-│  │  │  Each core has:                                         │    │    │
-│  │  │  - Status registers (enable, reset, stalls)            │    │    │
-│  │  │  - Memory (up to 256 words readable)                   │    │    │
-│  │  │  - Event registers (VEK385/PAL: named + decoded)       │    │    │
-│  │  │  - Lock registers, DMA registers                        │    │    │
-│  │  └─────────────────────────────────────────────────────────┘    │    │
+│  │  AIE Array (38×11 tiles on VEK280)                              │    │
+│  │  • Row 0: Shim (I/O)   • Rows 1-2: MemTile   • Rows 3-10: AIE  │    │
+│  └─────────────────────────────────────────────────────────────────┘    │
+└─────────────────────────────────────────────────────────────────────────┘
+```
+
+### Method 2: XSDB Backend Architecture (Your Current Setup)
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│  Your Laptop/Workstation                                                │
+│                                                                         │
+│  aiedbg -t xsdb://muscaria18:3121 -d vek280 scan cores                  │
+│  ↓ Connects via existing XSDB session                                  │
+│                                                                         │
+│  ┌─────────────────────────────────────────────────────────────────┐    │
+│  │  Same JSON output for debugging:                                │    │
+│  │  {"command": "scan cores", "cores": [...]}                      │    │
+│  └─────────────────────────────────────────────────────────────────┘    │
+└─────────────────────────────────────────────────────────────────┼───────┘
+                              XSDB Protocol                       │
+                                                                   ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│  Farm Host (muscaria18) - XSDB Session (Updated Setup)                  │
+│  ┌─────────────────────────────────────────────────────────────────┐    │
+│  │  hw_server -stcp:0.0.0.0:3121 &                                 │    │
+│  │  connect -url TCP:<board_ip>:3121                               │    │
+│  │  • Connected to board JTAG                                      │    │
+│  │  • aiedbg reuses this connection                                 │    │
+│  └─────────────────────────────────────────────────────────────────┘    │
+└─────────────────────────────────────────────────────────────────┼───────┘
+                              JTAG over USB                       │
+                                                                   ▼
+┌─────────────────────────────────────────────────────────────────────────┐
+│  VEK280 Board - Single Core Setup (Method 2)                            │
+│                                                                         │
+│  ┌─ APU Core 0 (Target 6 - Running) ──────────────────────────────────┐ │
+│  │ ResNet-18 Application (your problematic code)                     │ │
+│  │ • Running diagnostic transaction                                   │ │
+│  │ • May be in MP timeout loops                                      │ │
+│  │ • No debug server needed                                          │ │
+│  └─────────────────────────────┼──────────────────────────────────────┘ │
+│                                │                                        │
+│  ┌─ JTAG TAP ─────────────────┐│                                        │
+│  │ Direct register access     ││ App continues running                  │
+│  │ via JTAG (from aiedbg)     ▼│                                        │
+│  └────────────────────────────┼┘                                        │
+│                               ▼                                         │
+│  ┌─────────────────────────────────────────────────────────────────┐    │
+│  │  AIE Array (38×11 tiles on VEK280)                              │    │
+│  │  • aiedbg reads registers while ResNet-18 runs                  │    │
+│  │  • Non-invasive debugging via JTAG                              │    │
 │  └─────────────────────────────────────────────────────────────────┘    │
 └─────────────────────────────────────────────────────────────────────────┘
 ```
 
 **Connection Flow Summary:**
-1. **Your laptop** runs `aiedbg scan cores`
+
+**Method 1 (TCP/Baremetal):**
+1. **Your laptop** runs `aiedbg -t baremetal://muscaria18:15555 scan cores`
 2. **aiedbg CLI** connects to `muscaria18:15555` (proxy)
-3. **Proxy** forwards request to `10.10.70.10:5555` (board)
-4. **Debug server** processes request and reads AIE registers
+3. **Proxy** forwards request to `10.10.70.10:5555` (debug server on board)
+4. **Debug server** processes request and reads AIE registers via XAie driver
 5. **Response flows back** through proxy to your laptop
 6. **JSON output** shows decoded register states for analysis
+
+**Method 2 (XSDB Backend - Your Current Setup):**
+1. **Your laptop** runs `aiedbg -t xsdb://muscaria18:3121 -d vek280 scan cores`
+2. **aiedbg CLI** connects to existing XSDB session on muscaria18:3121
+3. **XSDB session** directly reads AIE registers via JTAG TAP
+4. **Register data** flows back through XSDB to aiedbg
+5. **JSON output** shows same decoded register states without debug server
 
 ---
 
@@ -261,8 +305,10 @@ aiedbg-deploy --board vek280-4 \
   --com0-seconds 30 \
   --keep-alive
 
-# Option 2: Debug server only (board already running)
-aiedbg-deploy --board vek280-4
+# Option 2: Debug server setup (updated connection method)
+# Start hw_server and establish connection
+hw_server -stcp:0.0.0.0:3121 &
+connect -url TCP:<ip>:3121
 ```
 
 ### Systematic Debugging Process
@@ -335,7 +381,7 @@ aiedbg --json -d vek385 reg read 0 3 eventstatus0 | jq '.event_decode'
 - Complete device support across VCK190/VEK280/VEK385/PAL platforms
 - Enhanced VEK385/PAL features with named registers and event decoding
 - Dual backend support (TCP baremetal + XSDB/JTAG)
-- Real-time visualization with aieshow
+- Real-time visualization with aiedbg show
 - Comprehensive DMA status monitoring
 - AI agent optimized with JSON output and proxy infrastructure
 

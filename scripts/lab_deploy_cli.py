@@ -22,12 +22,14 @@ Reproduce: --boot-bin + --customer-elf → BOOT on console 1; with --com0-second
 and customer XSDB on console 3 (or one SSH if SEC is 0). Add **--elf PATH** to the same command for one-shot
 BOOT + customer + debug server (same job, no second BOOT). Without --elf, run attach-only afterward
 (optionally use --keep-alive on the first job to hold the board between two invocations).
+Self-contained: --boot-bin alone → BOOT.BIN containing complete application (no separate customer ELF needed).
 
 Farm host for SSH ping/TCP checks is resolved from --board via cluster-ping (same as aie_debug_attach.py).
 
 Examples:
   aiedbg-deploy --board BOARD --boot-bin PATH.BIN --customer-elf PATH.elf
   aiedbg-deploy --board BOARD --boot-bin PATH.BIN --customer-elf PATH.elf --elf PATH/debug_server.elf
+  aiedbg-deploy --board BOARD --boot-bin PATH.BIN
   aiedbg-deploy --board BOARD
   aiedbg-deploy --board BOARD --then-cli --board-ip IP
 """
@@ -138,9 +140,10 @@ def run_deploy(args: argparse.Namespace) -> int:
         )
         return 2
 
-    if (args.boot_bin is None) != (args.customer_elf is None):
+    # Allow --boot-bin alone (self-contained BOOT.BIN) or both together, but not --customer-elf alone
+    if args.customer_elf is not None and args.boot_bin is None:
         print(
-            "lab_deploy_cli: --boot-bin and --customer-elf must be given together.",
+            "lab_deploy_cli: --customer-elf requires --boot-bin.",
             file=sys.stderr,
         )
         return 2
@@ -342,13 +345,13 @@ def main() -> int:
         "--boot-bin",
         type=Path,
         default=None,
-        help="BOOT.BIN to program (full lab). Requires --customer-elf.",
+        help="BOOT.BIN to program (full lab). Use with --customer-elf, or alone for self-contained BOOT.BIN.",
     )
     p.add_argument(
         "--customer-elf",
         type=Path,
         default=None,
-        help="Customer ELF for A72 #0 (full lab). Requires --boot-bin.",
+        help="Customer ELF for A72 #0 (full lab). Optional with --boot-bin for self-contained BOOT.BIN.",
     )
     p.add_argument(
         "--check-only",

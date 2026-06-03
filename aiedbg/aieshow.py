@@ -116,65 +116,53 @@ def _render_dma_grid(
     num_cols: int,
     num_rows: int,
 ) -> str:
-    """Build the colored DMA grid string in compact format.
+    """Build the colored DMA grid string with box format.
 
-    Displays tiles in a compact grid format where each tile shows S2MM and MM2S
-    channel states as colored 2-char blocks. For wide grids (>20 cols), splits
-    into sections to fit standard terminal widths.
+    Each tile shows:
+        ┌──────┐
+        │ S0 S1│   (S2MM ch0 ch1 — 2 colored spaces each)
+        │ M0 M1│   (MM2S ch0 ch1 — 2 colored spaces each)
+        └──────┘
+
+    Rows are printed in descending order; only AIE rows (>= AIE_ROW_MIN) are shown.
     """
     lines: List[str] = []
 
-    # If grid is too wide, split into sections
-    max_cols_per_section = 20 if num_cols > 20 else num_cols
-    num_sections = (num_cols + max_cols_per_section - 1) // max_cols_per_section
+    # Column header
+    indent = "        "  # matches "Row N: " prefix (8 chars)
+    hdr = indent
+    for c in range(num_cols):
+        hdr += f"Col {c:>2}   "    # 9 chars: "Col" + right-aligned 2-digit + 3 spaces to match box+space
+    lines.append(hdr)
 
-    for section in range(num_sections):
-        start_col = section * max_cols_per_section
-        end_col = min(start_col + max_cols_per_section, num_cols)
+    TOP    = "┌──────┐"
+    BOTTOM = "└──────┘"
 
-        if num_sections > 1:
-            lines.append(f"\n=== Columns {start_col}-{end_col-1} ===")
+    for row in range(num_rows - 1, AIE_ROW_MIN - 1, -1):
+        # Line 1: top borders
+        top_border = indent
+        for col in range(num_cols):
+            top_border += TOP + " "
+        lines.append(top_border)
 
-        # Column header
-        hdr = "    "  # Row label space
-        for c in range(start_col, end_col):
-            hdr += f"{c:>4}"
-        lines.append(hdr)
+        # Line 2: "Row N: " + S2MM cells
+        s2mm_line = f"Row {row:>2}: "   # 8 chars
+        mm2s_line = indent
 
-        # AIE rows (descending from top)
-        for row in range(num_rows - 1, AIE_ROW_MIN - 1, -1):
-            # S2MM row
-            s2mm_line = f"R{row:2}S:"
-            # MM2S row
-            mm2s_line = f"  M:"
+        for col in range(num_cols):
+            s0, s1, m0, m1 = dma_states.get(
+                (col, row), ("idle", "idle", "idle", "idle"))
+            s2mm_line += f"│ {_dma_cell(s0, 's0')} {_dma_cell(s1, 's1')}│ "
+            mm2s_line += f"│ {_dma_cell(m0, 'm0')} {_dma_cell(m1, 'm1')}│ "
 
-            for col in range(start_col, end_col):
-                s0, s1, m0, m1 = dma_states.get(
-                    (col, row), ("idle", "idle", "idle", "idle"))
-                s2mm_line += f"{_dma_cell(s0, 's0')}{_dma_cell(s1, 's1')}"
-                mm2s_line += f"{_dma_cell(m0, 'm0')}{_dma_cell(m1, 'm1')}"
+        lines.append(s2mm_line)
+        lines.append(mm2s_line)
 
-            lines.append(s2mm_line)
-            lines.append(mm2s_line)
-            if row > AIE_ROW_MIN:  # Add spacing between rows except for last one
-                lines.append("")
-
-        # Shim row 0
-        from aiedbg.tile_map import SHIM_ROW
-        has_shim = any(k[1] == SHIM_ROW and start_col <= k[0] < end_col for k in dma_states)
-        if has_shim:
-            lines.append("")
-            s2mm_line = "Sh0S:"
-            mm2s_line = "  M:"
-
-            for col in range(start_col, end_col):
-                s0, s1, m0, m1 = dma_states.get(
-                    (col, SHIM_ROW), ("idle", "idle", "idle", "idle"))
-                s2mm_line += f"{_dma_cell(s0, 's0')}{_dma_cell(s1, 's1')}"
-                mm2s_line += f"{_dma_cell(m0, 'm0')}{_dma_cell(m1, 'm1')}"
-
-            lines.append(s2mm_line)
-            lines.append(mm2s_line)
+        # Line 4: bottom borders
+        bot_border = indent
+        for col in range(num_cols):
+            bot_border += BOTTOM + " "
+        lines.append(bot_border)
 
     return "\n".join(lines)
 
@@ -233,63 +221,54 @@ def _render_dmastatus_grid(
     num_cols: int,
     num_rows: int,
 ) -> str:
-    """Build the colored DMA status-register grid string in compact format.
+    """Build the colored DMA status-register grid string with box format.
 
-    Same compact layout as ``_render_dma_grid`` but shows status-register-derived states.
+    Same boxed layout as ``_render_dma_grid`` but shows status-register-derived states.
+    Each tile shows:
+        ┌──────┐
+        │ S0 S1│   (S2MM ch0 ch1 — 2 colored status codes each)
+        │ M0 M1│   (MM2S ch0 ch1 — 2 colored status codes each)
+        └──────┘
+
+    Rows are printed in descending order; only AIE rows (>= AIE_ROW_MIN) are shown.
     """
     lines: List[str] = []
 
-    # If grid is too wide, split into sections
-    max_cols_per_section = 20 if num_cols > 20 else num_cols
-    num_sections = (num_cols + max_cols_per_section - 1) // max_cols_per_section
+    # Column header
+    indent = "        "  # matches "Row N: " prefix (8 chars)
+    hdr = indent
+    for c in range(num_cols):
+        hdr += f"Col {c:>2}   "    # 9 chars: "Col" + right-aligned 2-digit + 3 spaces to match box+space
+    lines.append(hdr)
 
-    for section in range(num_sections):
-        start_col = section * max_cols_per_section
-        end_col = min(start_col + max_cols_per_section, num_cols)
+    TOP    = "┌──────┐"
+    BOTTOM = "└──────┘"
 
-        if num_sections > 1:
-            lines.append(f"\n=== Columns {start_col}-{end_col-1} ===")
+    for row in range(num_rows - 1, AIE_ROW_MIN - 1, -1):
+        # Line 1: top borders
+        top_border = indent
+        for col in range(num_cols):
+            top_border += TOP + " "
+        lines.append(top_border)
 
-        # Column header
-        hdr = "    "  # Row label space
-        for c in range(start_col, end_col):
-            hdr += f"{c:>4}"
-        lines.append(hdr)
+        # Line 2: "Row N: " + S2MM cells
+        s2mm_line = f"Row {row:>2}: "   # 8 chars
+        mm2s_line = indent
 
-        # AIE rows (descending from top)
-        for row in range(num_rows - 1, AIE_ROW_MIN - 1, -1):
-            # S2MM row
-            s2mm_line = f"R{row:2}S:"
-            # MM2S row
-            mm2s_line = f"  M:"
+        for col in range(num_cols):
+            s0, s1, m0, m1 = dma_states.get(
+                (col, row), ("idle", "idle", "idle", "idle"))
+            s2mm_line += f"│ {_dmastatus_cell(s0, 's0')} {_dmastatus_cell(s1, 's1')}│ "
+            mm2s_line += f"│ {_dmastatus_cell(m0, 'm0')} {_dmastatus_cell(m1, 'm1')}│ "
 
-            for col in range(start_col, end_col):
-                s0, s1, m0, m1 = dma_states.get(
-                    (col, row), ("idle", "idle", "idle", "idle"))
-                s2mm_line += f"{_dmastatus_cell(s0, 's0')}{_dmastatus_cell(s1, 's1')}"
-                mm2s_line += f"{_dmastatus_cell(m0, 'm0')}{_dmastatus_cell(m1, 'm1')}"
+        lines.append(s2mm_line)
+        lines.append(mm2s_line)
 
-            lines.append(s2mm_line)
-            lines.append(mm2s_line)
-            if row > AIE_ROW_MIN:  # Add spacing between rows except for last one
-                lines.append("")
-
-        # Shim row 0
-        from aiedbg.tile_map import SHIM_ROW
-        has_shim = any(k[1] == SHIM_ROW and start_col <= k[0] < end_col for k in dma_states)
-        if has_shim:
-            lines.append("")
-            s2mm_line = "Sh0S:"
-            mm2s_line = "  M:"
-
-            for col in range(start_col, end_col):
-                s0, s1, m0, m1 = dma_states.get(
-                    (col, SHIM_ROW), ("idle", "idle", "idle", "idle"))
-                s2mm_line += f"{_dmastatus_cell(s0, 's0')}{_dmastatus_cell(s1, 's1')}"
-                mm2s_line += f"{_dmastatus_cell(m0, 'm0')}{_dmastatus_cell(m1, 'm1')}"
-
-            lines.append(s2mm_line)
-            lines.append(mm2s_line)
+        # Line 4: bottom borders
+        bot_border = indent
+        for col in range(num_cols):
+            bot_border += BOTTOM + " "
+        lines.append(bot_border)
 
     return "\n".join(lines)
 
@@ -300,7 +279,7 @@ def _dmastatus_legend() -> str:
     running = f"\033[42mRN\033[0m"
     error = f"\033[41mER\033[0m"
     stalled = f"\033[45mSL\033[0m"
-    return (f"Legend: {idle}=IDLE  {starting}=STARTING  {running}=RUNNING  {error}=ERROR  {stalled}=STALLED\n"
+    return (f"Legend: {idle}=idle  {starting}=starting  {running}=running  {error}=error  {stalled}=stalled\n"
             f"        Each tile shows 4 DMA channels: RxxS=S2MM ch0,ch1  M=MM2S ch0,ch1")
 
 
@@ -529,6 +508,7 @@ def _legend() -> str:
     return "Legend: " + "  ".join(parts)
 
 
+
 # ── Main ─────────────────────────────────────────────────────────────────
 
 def main() -> int:
@@ -729,9 +709,8 @@ Connection:
 
             time.sleep(args.interval)
     finally:
-        # Show cursor, clear screen
-        sys.stdout.write("\033[?25h")
-        sys.stdout.write("\033[2J\033[H")
+        # Show cursor and reset terminal state
+        sys.stdout.write("\033[?25h\033[0m")
         sys.stdout.flush()
         if xsdb_be is not None:
             xsdb_be.close()

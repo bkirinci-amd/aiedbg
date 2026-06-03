@@ -52,6 +52,33 @@ from aiedbg.tile_map import enumerate_tiles
 _KIND_LABEL = {"shim": "Shim", "memtile": "MemTile", "aie": "AIE", "unknown": "Unknown"}
 
 
+def parse_device_spec(device_spec: str | None) -> tuple[str | None, str | None]:
+    """Parse device specification into (device_type, board_name).
+
+    Examples:
+        "vek280" -> ("vek280", None)
+        "vek280-4" -> ("vek280", "vek280-4")
+        "vek385-2" -> ("vek385", "vek385-2")
+        None -> (None, None)
+    """
+    if not device_spec:
+        return (None, None)
+
+    # Check if it contains a board number (e.g., vek280-4)
+    if '-' in device_spec and device_spec.split('-')[-1].isdigit():
+        device_type = device_spec.rsplit('-', 1)[0]
+        board_name = device_spec
+    else:
+        device_type = device_spec
+        board_name = None
+
+    # Validate device type
+    if device_type not in DEVICE_CONFIGS:
+        raise ValueError(f"Unknown device type: {device_type}. Choices: {', '.join(sorted(DEVICE_CONFIGS))}")
+
+    return (device_type, board_name)
+
+
 def _json_print(obj: object) -> None:
     """Pretty-print JSON for --json (consistent with tile list / scan cores)."""
     print(json.dumps(obj, indent=2))
@@ -118,8 +145,12 @@ def _add_host_port(p: argparse.ArgumentParser) -> None:
     p.add_argument("--port", type=int, default=5555)
 
 
-def _auto_discover_board() -> tuple[str, str, int] | None:
+
+def _auto_discover_board(*, silent: bool = False) -> tuple[str, str, int] | None:
     """Auto-discover active board and farm host using cluster-ping for all device types.
+
+    Args:
+        silent: If True, don't print discovery messages
 
     Returns:
         tuple[device_type, farm_host, port] or None if no board found
@@ -168,7 +199,8 @@ def _auto_discover_board() -> tuple[str, str, int] | None:
             # Try candidates in priority order
             for board_name, farm_host in all_candidates:
                 if _test_proxy_connection(farm_host, 15555):
-                    print(f"Auto-discovered active board: {board_name} on {farm_host}:15555")
+                    if not silent:
+                        print(f"Auto-discovered active board: {board_name} on {farm_host}:15555")
                     return device_type, farm_host, 15555
 
         except (subprocess.TimeoutExpired, FileNotFoundError, Exception):
@@ -201,34 +233,34 @@ def _parse_xsdb_target(target: str) -> tuple[str, int]:
     return rest.strip(), 3121
 
 
-def _resolve_endpoint(args: argparse.Namespace) -> tuple[str, str, int, str | None]:
-    """Return ``(scheme, host, port, device_type)`` where *scheme* is ``"baremetal"`` or ``"xsdb"``."""
+def _resolve_endpoint(args: argparse.Namespace) -> tuple[str, str, int]:
+    """Return ``(scheme, host, port)`` where *scheme* is ``"baremetal"`` or ``"xsdb"``."""
     target = args.target or os.environ.get("AIEDBG_TARGET")
     if target:
         target = target.strip()
         if target.lower().startswith("xsdb://"):
             host, port = _parse_xsdb_target(target)
-            return "xsdb", host, port, None
+            return "xsdb", host, port
         host, port = parse_baremetal_target(target)
-        return "baremetal", host, port, None
+        return "baremetal", host, port
     if getattr(args, "host", None):
-        return "baremetal", args.host, int(args.port), None
+        return "baremetal", args.host, int(args.port)
 
     # Environment variables (explicit proxy configuration)
     proxy_host = os.environ.get('AIEDBG_PROXY_HOST')
     if proxy_host:
         port = int(os.environ.get('AIEDBG_PROXY_PORT', '15555'))
         print(f"Using proxy: {proxy_host}:{port}")
-        return "baremetal", proxy_host, port, None
+        return "baremetal", proxy_host, port
 
-    # Auto-discovery: find active board and farm host
-    discovered = _auto_discover_board()
+    # For main CLI: find proxy connection silently (no auto-discovery messages)
+    discovered = _auto_discover_board(silent=True)
     if discovered:
         device_type, farm_host, port = discovered
-        return "baremetal", farm_host, port, device_type
+        return "baremetal", farm_host, port
 
     # Default fallback - direct board connection
-    return "baremetal", '10.10.70.10', 5555, None
+    raise ConnectionError("No proxy connection available. Run aiedbg-setup first or use -t TARGET.")
 
 
 def _cmd_tile_list(info: DeviceInfo, tiles: list[dict], *, as_json: bool, backend_name: str = "baremetal") -> None:
@@ -510,11 +542,10 @@ def _cmd_reg_lookup(args: argparse.Namespace) -> int:
     return 0
 
 
-def _run_xsdb(args: argparse.Namespace, host: str, port: int) -> int:
+def _run_xsdb(args: argparse.Namespace, host: str, port: int, device_type: str) -> int:
     """Execute the requested command using the XSDB backend."""
     from aiedbg.xsdb_backend import XsdbBackend, XsdbError
 
-    device_type = args.device_type
     if not device_type:
         print("aiedbg: device type required for XSDB backend (use --device)", file=sys.stderr)
         return 1
@@ -594,11 +625,32 @@ def _run_xsdb(args: argparse.Namespace, host: str, port: int) -> int:
                         output["event_decode"] = event_info
                     _json_print(output)
                 else:
-                    if event_info:
-                        print(event_info["formatted"])
-                        print(f"Raw value: 0x{v:08x}")
+                    # Enhanced readable format: ----ADDRESS --- REGISTER_NAME-- VALUE
+                    # Check if this is a numeric address (hex or decimal) vs named register
+                    is_numeric = False
+                    try:
+                        int(args.addr, 0)  # Try to parse as numeric (handles hex too)
+                        is_numeric = True
+                    except ValueError:
+                        is_numeric = False
+
+                    if not is_numeric:
+                        # Named register - show address, name, and value
+                        reg_name = args.addr.upper()
+                        formatted_output = f"----0x{resolved_addr:X} --- {reg_name}-- 0x{v:08X}"
+                        if event_info:
+                            print(event_info["formatted"])
+                            print(f"Raw: {formatted_output}")
+                        else:
+                            print(formatted_output)
                     else:
-                        print(f"0x{v:08x}")
+                        # Numeric register - show enhanced format with address
+                        formatted_output = f"----0x{resolved_addr:X} --- REG_0x{resolved_addr:X}-- 0x{v:08X}"
+                        if event_info:
+                            print(event_info["formatted"])
+                            print(f"Raw: {formatted_output}")
+                        else:
+                            print(formatted_output)
                 return 0
             if args.reg_action == "read-mmio":
                 col, row, off = decompose_mmio_addr(args.mmio_addr)
@@ -672,6 +724,33 @@ def _run_xsdb(args: argparse.Namespace, host: str, port: int) -> int:
                 for i, w in enumerate(words):
                     print(f"  [{i:3d}] 0x{w:08x}")
             return 0
+
+        if args.command == "show":
+            # Construct aieshow command and delegate for XSDB
+            aieshow_cmd = ["python3", "-m", "aiedbg.aieshow"]
+
+            # Add the show action (cores, dmaevent, dmastatus)
+            if hasattr(args, 'show_action'):
+                aieshow_cmd.append(args.show_action)
+
+            # Add target information - construct xsdb target
+            target = f"xsdb://{host}:{port}"
+            aieshow_cmd.extend(["-t", target])
+
+            # Add device type (required for XSDB)
+            aieshow_cmd.extend(["-d", device_type])
+
+            # Add interval if specified
+            if hasattr(args, 'interval'):
+                aieshow_cmd.extend(["-i", str(args.interval)])
+
+            # Execute aieshow with graceful interrupt handling
+            try:
+                return subprocess.call(aieshow_cmd)
+            except KeyboardInterrupt:
+                print("\n[aiedbg] Interrupted by user")
+                return 0
+
     return 2
 
 
@@ -690,6 +769,7 @@ Available Commands:
   reg write-mmio MMIO_ADDR VALUE         Write register via full MMIO address
   reg lookup SCOPE REGISTER              Find register addresses by name (VEK385/PAL only)
   mem read COL ROW ADDR NWORDS           Read tile memory (up to 256 words)
+  show {cores,dmaevent,dmastatus}        Real-time visualizations (use 'aiedbg show --help' for details)
 
 VEK385/PAL Features:
   Named Register Access:                 Use register names instead of hex addresses
@@ -699,16 +779,13 @@ VEK385/PAL Features:
 Examples:
 
 ```
-aiedbg scan cores                   # Core status survey
-aiedbg scan dma                     # DMA status survey
-aiedbg tile list                    # Device geometry
-aiedbg reg read 0 3 0x32004         # Read register
-aiedbg reg read-mmio 0x20000332004  # Read via MMIO address
-aiedbg reg write 0 3 0x32000 1      # Write register
-aiedbg mem read 0 3 0x0 16          # Read tile memory
-aieshow cores                       # Live core status grid
-aieshow dmaevent                    # Live DMA event grid
-aieshow dmastatus                   # Live DMA status grid
+aiedbg -d vek280 scan cores                   # Core status survey
+aiedbg -d vek280 scan dma                     # DMA status survey
+aiedbg -d vek280 tile list                    # Device geometry
+aiedbg -d vek280 reg read 0 3 0x32004         # Read register
+aiedbg -d vek280 reg read-mmio 0x20000332004  # Read via MMIO address
+aiedbg -d vek280 reg write 0 3 0x32000 1      # Write register
+aiedbg -d vek280 mem read 0 3 0x0 16          # Read tile memory
 
 # VEK385/PAL Named Registers:
 aiedbg -d vek385 reg read 0 3 eventstatus0     # Read event status with decoding
@@ -739,10 +816,9 @@ Connection:
     root.add_argument(
         "-d",
         "--device",
-        dest="device_type",
+        dest="device_spec",
         default=None,
-        choices=_device_choices,
-        help=f"device type (choices: {', '.join(_device_choices)}; required for XSDB backend)",
+        help=f"device specification: DEVICE or DEVICE-BOARD (e.g., vek280, vek280-4, vek385-2). Device choices: {', '.join(_device_choices)}. Required for all aiedbg CLI commands.",
     )
     # Hidden backward-compat alias: --device-type still works
     root.add_argument(
@@ -802,17 +878,88 @@ Connection:
     pmr.add_argument("addr", type=_int0, help="memory start address (word offset)")
     pmr.add_argument("nwords", type=int, help="number of 32-bit words to read (1-256)")
 
+    p_show = sub.add_parser("show", help="Real-time visualization: live core status grid and DMA monitoring",
+                             epilog="""
+Real-time Visualization Modes:
+  cores                                  Live core status grid with color-coded states
+  dmaevent                               Live DMA event status grid showing event activity
+  dmastatus                              Live DMA register status grid showing channel states
+
+Display Features:
+  - Refreshes automatically every 5 seconds (customizable with -i)
+  - Color-coded status indicators for easy identification
+  - Grid layout showing all tiles across the AIE array
+  - Consistent boxed format for both DMA visualization modes
+  - Ctrl-C to exit cleanly
+
+Connection Options:
+  Use standard aiedbg connection options:
+  -t TARGET    Specify baremetal:// or xsdb:// connection
+  -d DEVICE    Specify device type (required)
+
+Examples:
+
+Core Status Visualization:
+  aiedbg -d vek280 show cores                   # Basic core status (5s refresh)
+  aiedbg -d vek280 show cores -i 2              # Core status with 2-second refresh
+  aiedbg -d vek385 show cores                   # VEK385 with enhanced features
+  aiedbg -t xsdb://HOST:3121 -d vek280 show cores  # XSDB connection
+
+DMA Event Status (from event registers):
+  aiedbg -d vek280 show dmaevent                # Basic DMA event visualization
+  aiedbg -d vek280 show dmaevent -i 1           # Fast refresh (1s) for active debugging
+  aiedbg -d vek385 show dmaevent                # VEK385 with event decoding
+
+DMA Register Status (from status registers):
+  aiedbg -d vek280 show dmastatus               # DMA register status visualization
+  aiedbg -d vek280 show dmastatus -i 3          # 3-second refresh interval
+  aiedbg -d vek385 show dmastatus               # VEK385 with enhanced status info
+
+Status Indicators:
+  Core Status: DI=disabled, EN=enabled, DO=done, ST=stalled, EH=error_halt, DH=debug_halt, RS=reset
+  DMA Events:  idle/started/done/error/stalled (color-coded background)
+  DMA Status:  ID=idle, ST=starting, RN=running, ER=error, SL=stalled (color-coded background)
+""",
+                             formatter_class=argparse.RawDescriptionHelpFormatter)
+    _add_host_port(p_show)
+    show_sub = p_show.add_subparsers(dest="show_action", required=True)
+
+    psh_cores = show_sub.add_parser("cores", help="Live core status grid")
+    psh_cores.add_argument("-i", "--interval", type=int, default=5, help="refresh interval in seconds (default: 5)")
+
+    psh_dmaevent = show_sub.add_parser("dmaevent", help="Live DMA event status grid")
+    psh_dmaevent.add_argument("-i", "--interval", type=int, default=5, help="refresh interval in seconds (default: 5)")
+
+    psh_dmastatus = show_sub.add_parser("dmastatus", help="Live DMA status grid")
+    psh_dmastatus.add_argument("-i", "--interval", type=int, default=5, help="refresh interval in seconds (default: 5)")
+
     args = root.parse_args()
+
+    # Parse device specification
+    try:
+        device_type, board_name = parse_device_spec(getattr(args, 'device_spec', None))
+        # Backward compatibility: handle legacy --device-type
+        if hasattr(args, 'device_type') and device_type and not device_type:
+            device_type, board_name = parse_device_spec(device_type)
+        device_type = device_type
+        args.board_name = board_name
+    except ValueError as e:
+        print(f"aiedbg: {e}", file=sys.stderr)
+        return 2
 
     # ── reg lookup — offline, no backend connection needed ──
     if args.command == "reg" and getattr(args, "reg_action", None) == "lookup":
         return _cmd_reg_lookup(args)
 
     try:
-        scheme, host, port, discovered_device_type = _resolve_endpoint(args)
-        # Set device_type from auto-discovery if not already specified
-        if not args.device_type and discovered_device_type:
-            args.device_type = discovered_device_type
+        scheme, host, port = _resolve_endpoint(args)
+
+        # Require explicit device specification for XSDB
+        if scheme == "xsdb" and not device_type:
+            print(f"aiedbg: XSDB backend requires explicit device specification (use -d DEVICE)", file=sys.stderr)
+            print(f"aiedbg: Available devices: {', '.join(sorted(DEVICE_CONFIGS))}", file=sys.stderr)
+            print(f"aiedbg: Examples: -d vek280, -d vek280-4, -d vek385", file=sys.stderr)
+            return 2
     except ValueError as e:
         print(f"aiedbg: {e}", file=sys.stderr)
         return 2
@@ -820,29 +967,44 @@ Connection:
     # ── XSDB backend ──
     if scheme == "xsdb":
         from aiedbg.xsdb_backend import XsdbError
+
+        if not device_type:
+            print("aiedbg: Device specification required (use -d DEVICE)", file=sys.stderr)
+            print(f"aiedbg: Available devices: {', '.join(sorted(DEVICE_CONFIGS))}", file=sys.stderr)
+            return 2
         try:
-            return _run_xsdb(args, host, port)
+            return _run_xsdb(args, host, port, device_type)
         except (XsdbError, OSError, ValueError) as e:
             print(f"aiedbg: {e}", file=sys.stderr)
             return 1
 
     # ── Baremetal TCP backend (existing) ──
+    # ── Baremetal TCP backend ──
+    # Require device specification for consistency
+    if args.command in ["tile", "scan", "reg", "mem", "show"] and not device_type:
+        print("aiedbg: Device specification required (use -d DEVICE)", file=sys.stderr)
+        print(f"aiedbg: Available devices: {', '.join(sorted(DEVICE_CONFIGS))}", file=sys.stderr)
+        return 2
+
     try:
+        # Type assertion - device_type is guaranteed to be non-None due to validation above
+        device_type: str = device_type  # type: ignore
+
         if args.command == "tile" and args.tile_action == "list":
             info = get_device_info(host, port)
-            cfg = DEVICE_CONFIGS[args.device_type]
+            cfg = DEVICE_CONFIGS[device_type]
             info = DeviceInfo(num_rows=cfg["rows"], num_cols=cfg["cols"], backend_id=info.backend_id)
             tiles = enumerate_tiles(info.num_cols, info.num_rows)
             _cmd_tile_list(info, tiles, as_json=args.json)
             return 0
         if args.command == "scan" and args.scan_action == "cores":
             info = get_device_info(host, port)
-            cfg = DEVICE_CONFIGS[args.device_type]
+            cfg = DEVICE_CONFIGS[device_type]
             info = DeviceInfo(num_rows=cfg["rows"], num_cols=cfg["cols"], backend_id=info.backend_id)
             tiles = enumerate_tiles(info.num_cols, info.num_rows)
             _cmd_scan_cores(
                 host, port, tiles, as_json=args.json,
-                core_status_offset=get_core_status_offset(args.device_type),
+                core_status_offset=get_core_status_offset(device_type),
             )
             return 0
         if args.command == "scan" and args.scan_action == "dma":
@@ -859,16 +1021,16 @@ Connection:
             )
 
             info = get_device_info(host, port)
-            cfg = DEVICE_CONFIGS[args.device_type]
+            cfg = DEVICE_CONFIGS[device_type]
             info = DeviceInfo(num_rows=cfg["rows"], num_cols=cfg["cols"], backend_id=info.backend_id)
             tiles = enumerate_tiles(info.num_cols, info.num_rows)
-            _cmd_scan_dma_baremetal(host, port, tiles, as_json=args.json, device_type=args.device_type)
+            _cmd_scan_dma_baremetal(host, port, tiles, as_json=args.json, device_type=device_type)
             return 0
         if args.command == "reg":
             if args.reg_action == "read":
                 # Resolve named register if needed
                 resolved_addr, event_decode_type = _resolve_register_address(
-                    args.col, args.row, args.addr, args.device_type
+                    args.col, args.row, args.addr, device_type
                 )
                 v = read_reg(host, port, args.col, args.row, resolved_addr)
 
@@ -900,11 +1062,32 @@ Connection:
                         output["event_decode"] = event_info
                     _json_print(output)
                 else:
-                    if event_info:
-                        print(event_info["formatted"])
-                        print(f"Raw value: 0x{v:08x}")
+                    # Enhanced readable format: ----ADDRESS --- REGISTER_NAME-- VALUE
+                    # Check if this is a numeric address (hex or decimal) vs named register
+                    is_numeric = False
+                    try:
+                        int(args.addr, 0)  # Try to parse as numeric (handles hex too)
+                        is_numeric = True
+                    except ValueError:
+                        is_numeric = False
+
+                    if not is_numeric:
+                        # Named register - show address, name, and value
+                        reg_name = args.addr.upper()
+                        formatted_output = f"----0x{resolved_addr:X} --- {reg_name}-- 0x{v:08X}"
+                        if event_info:
+                            print(event_info["formatted"])
+                            print(f"Raw: {formatted_output}")
+                        else:
+                            print(formatted_output)
                     else:
-                        print(f"0x{v:08x}")
+                        # Numeric register - show enhanced format with address
+                        formatted_output = f"----0x{resolved_addr:X} --- REG_0x{resolved_addr:X}-- 0x{v:08X}"
+                        if event_info:
+                            print(event_info["formatted"])
+                            print(f"Raw: {formatted_output}")
+                        else:
+                            print(formatted_output)
                 return 0
             if args.reg_action == "read-mmio":
                 v = read_reg_mmio(host, port, args.mmio_addr)
@@ -976,6 +1159,32 @@ Connection:
                 for i, w in enumerate(words):
                     print(f"  [{i:3d}] 0x{w:08x}")
             return 0
+
+        if args.command == "show":
+            # Construct aieshow command and delegate
+            aieshow_cmd = ["python3", "-m", "aiedbg.aieshow"]
+
+            # Add the show action (cores, dmaevent, dmastatus)
+            if hasattr(args, 'show_action'):
+                aieshow_cmd.append(args.show_action)
+
+            # Add target information - construct baremetal target
+            target = f"baremetal://{host}:{port}"
+            aieshow_cmd.extend(["-t", target])
+
+            # Add device type (required for all commands)
+            aieshow_cmd.extend(["-d", device_type])
+
+            # Add interval if specified
+            if hasattr(args, 'interval'):
+                aieshow_cmd.extend(["-i", str(args.interval)])
+
+            # Execute aieshow with graceful interrupt handling
+            try:
+                return subprocess.call(aieshow_cmd)
+            except KeyboardInterrupt:
+                print("\n[aiedbg] Interrupted by user")
+                return 0
     except (ProtocolError, OSError, ConnectionError, ValueError) as e:
         print(f"aiedbg: {e}", file=sys.stderr)
         return 1
