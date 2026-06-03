@@ -62,7 +62,7 @@ connect -url TCP:127.0.0.1:3121
 # Done automatically with aiedbg-deploy
 ```
 
-# Setup local environment in new terminal
+### Setup local environment in new terminal
 ```bash
 source /proj/xbuilds/2026.1_daily_latest/installs/lin64/2026.1/Vitis/settings64.sh
 export AIEDBG_TARGET=xsdb://muscaria18:3121
