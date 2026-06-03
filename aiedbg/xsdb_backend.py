@@ -151,6 +151,9 @@ exit
             raise XsdbError(msg)
 
         if result.returncode != 0:
+            # Handle Ctrl-C gracefully (exit code -2)
+            if result.returncode == -2:
+                raise KeyboardInterrupt("XSDB operation interrupted by user")
             raise XsdbError(
                 f"xsdb exited with code {result.returncode}\n"
                 f"stdout: {stdout}\n"
@@ -294,6 +297,9 @@ exit
             raise XsdbError(msg)
 
         if result.returncode != 0:
+            # Handle Ctrl-C gracefully (exit code -2)
+            if result.returncode == -2:
+                raise KeyboardInterrupt("XSDB operation interrupted by user")
             raise XsdbError(
                 f"xsdb exited with code {result.returncode}\n"
                 f"stdout: {stdout}\n"

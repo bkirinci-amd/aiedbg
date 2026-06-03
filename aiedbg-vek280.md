@@ -34,7 +34,7 @@ Use when you encounter:
 
 **Always use `--json` flag** for machine-readable output suitable for analysis.
 
-**Proxy connection (recommended)**:
+### Method 1: TCP Proxy (Preferred - simpler setup)
 ```bash
 export AIEDBG_PROXY_HOST=muscaria18
 export AIEDBG_PROXY_PORT=15555
@@ -42,23 +42,92 @@ export BOARD_TYPE=VEK280
 export BOARD_IP=10.10.70.10
 
 # Test connection
-python3 -m aiedbg --json tile list
+aiedbg --json tile list
+
+# Visualization commands with proper alignment
+aiedbg show cores                             # Core status grid (5s refresh)
+aiedbg show dmaevent                         # DMA event status grid (5s refresh)
+aiedbg show dmastatus                        # DMA register status grid (5s refresh)
 ```
 
-**Direct connection**: `python3 -m aiedbg tile list --host 10.10.70.10`
+### Method 2: XSDB/JTAG (Alternative when TCP proxy unavailable)
+**Use this method when TCP proxy is not available or for systematic debugging.**
 
-**Syntax note**: `--host` goes on subcommand level, not global level.
+```bash
+# Environment setup (required for every session)
+source /proj/xbuilds/2026.1_daily_latest/installs/lin64/2026.1/Vitis/settings64.sh
+
+# Find your specific board's farm host using cluster-ping
+/proj/systest/bin/cluster-ping vek280
+# Example output shows vek280-4 is on muscaria18
+
+# Set environment variables for the specific board
+export AIEDBG_TARGET=xsdb://muscaria18:3121  # Use your board's farm host
+
+# Test connection
+aiedbg -d vek280 tile list
+
+# Visualization commands with proper alignment
+aiedbg -d vek280 show cores                  # Core status grid (5s refresh)
+aiedbg -d vek280 show dmaevent              # DMA event status grid (5s refresh)
+aiedbg -d vek280 show dmastatus             # DMA register status grid (5s refresh)
+```
+
+**Connection Method Notes:**
+- **Method 1 (TCP)** automatically uses the correct board when proxy is configured
+- **Method 2 (XSDB)** requires finding the correct farm host for your specific board
+- Both methods provide identical functionality and output alignment
+- Headers will show connection type: `baremetal://HOST:15555` (TCP) or `xsdb://HOST:3121` (XSDB)
+
+**Troubleshooting Connection Issues:**
+
+*If Method 1 (TCP) fails:*
+```bash
+# Test proxy connectivity
+nc -vz $AIEDBG_PROXY_HOST 15555
+
+# Check if board has debug server running
+nc -vz 10.10.70.10 5555
+
+# Fall back to Method 2 (XSDB)
+source /proj/xbuilds/2026.1_daily_latest/installs/lin64/2026.1/Vitis/settings64.sh
+export AIEDBG_TARGET=xsdb://muscaria18:3121
+aiedbg -d vek280 tile list
+```
+
+*If Method 2 (XSDB) fails:*
+```bash
+# Verify Vitis settings are sourced
+which xsdb  # Should return a path like /proj/.../Vitis/bin/xsdb
+
+# Check board availability and find correct farm host
+/proj/systest/bin/cluster-ping vek280
+
+# Use explicit connection flags if environment variables fail
+aiedbg -t xsdb://muscaria18:3121 -d vek280 tile list
+
+# If "xsdb not found" error:
+source /proj/xbuilds/2026.1_daily_latest/installs/lin64/2026.1/Vitis/settings64.sh
+export PATH="/proj/xbuilds/2026.1_daily_latest/installs/lin64/2026.1/Vitis/bin:$PATH"
+```
 
 ## Quick Reference
 
-### Core Commands
+### Core Commands (Method 2: XSDB)
 | Command | Purpose | Example |
 |---------|---------|---------|
-| `tile list` | Get array geometry and tile types | `python3 -m aiedbg --json tile list` |
-| `scan cores` | Survey all AIE core states | `python3 -m aiedbg --json scan cores` |
-| `reg read COL ROW ADDR` | Read tile-relative register | `python3 -m aiedbg --json reg read 0 3 0x32004` |
-| `reg read-mmio ADDR` | Read via full MMIO address | `python3 -m aiedbg --json reg read-mmio 0x20000332004` |
-| `mem read COL ROW ADDR N` | Read N words from tile memory | `python3 -m aiedbg --json mem read 0 3 0x0 16` |
+| `tile list` | Get array geometry and tile types | `aiedbg -t xsdb://muscaria18:3121 -d vek280 --json tile list` |
+| `scan cores` | Survey all AIE core states | `aiedbg -t xsdb://muscaria18:3121 -d vek280 --json scan cores` |
+| `reg read COL ROW ADDR` | Read tile-relative register | `aiedbg -t xsdb://muscaria18:3121 -d vek280 --json reg read 0 3 0x32004` |
+| `reg read-mmio ADDR` | Read via full MMIO address | `aiedbg -t xsdb://muscaria18:3121 -d vek280 --json reg read-mmio 0x20000332004` |
+| `mem read COL ROW ADDR N` | Read N words from tile memory | `aiedbg -t xsdb://muscaria18:3121 -d vek280 --json mem read 0 3 0x0 16` |
+
+**Using the wrapper alias (recommended):**
+| Command | Purpose | Example |
+|---------|---------|---------|
+| `tile list` | Get array geometry and tile types | `aiedbg-xsdb --json tile list` |
+| `scan cores` | Survey all AIE core states | `aiedbg-xsdb --json scan cores` |
+| `reg read COL ROW ADDR` | Read tile-relative register | `aiedbg-xsdb --json reg read 0 3 0x32004` |
 
 ### Advanced Commands for Complex Analysis
 | Command Type | Purpose | Key Registers | Use Case |
@@ -76,14 +145,19 @@ python3 -m aiedbg --json tile list
 **Start every debugging session with comprehensive array analysis:**
 
 ```bash
+# Environment setup (required)
+source /proj/xbuilds/2026.1_daily_latest/installs/lin64/2026.1/Vitis/settings64.sh
+export AIEDBG_XSDB_FLAGS="-t xsdb://muscaria18:3121 -d vek280"
+alias aiedbg-xsdb='aiedbg $AIEDBG_XSDB_FLAGS'
+
 # 1. Get device geometry (VEK280: 38 cols × 11 rows, AIE in rows 3-10)
-python3 -m aiedbg --json tile list
+aiedbg-xsdb --json tile list
 
 # 2. Survey all AIE core states
-python3 -m aiedbg --json scan cores
+aiedbg-xsdb --json scan cores
 
 # 3. Capture baseline state for comparison
-python3 -m aiedbg --json scan cores > baseline_cores_$(date +%s).json
+aiedbg-xsdb --json scan cores > baseline_cores_$(date +%s).json
 ```
 
 **Advanced Pattern Analysis**: Count cores by `state` field and look for topology patterns:
