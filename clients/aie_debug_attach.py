@@ -445,14 +445,16 @@ def deploy_elf_to_core(xsdb_session, target_id, elf_path, timeout=30, predow_com
         predow_commands = predow_commands or []
         conn_timeout = max(timeout, 90)
 
-        # Every XSDB process must ``conn`` to hw_server before ``tar``/``dow``. Console 1 often
-        # already connected via ``source`` TCL; a second PTY (SSH → systest-client → xsdb) is not —
-        # without this, XSDB returns "Invalid target. Use connect command to connect to hw_server".
-        xsdb_session.sendline("conn")
+        # Start hw_server bound to all interfaces (not localhost only) and connect to it
+        # This fixes the issue where systest starts hw_server bound to 127.0.0.1:3121 only
+        xsdb_session.sendline("hw_server -stcp:0.0.0.0:3121 &")
+        xsdb_session.expect(["xsdb%", pexpect.TIMEOUT], timeout=10)
+
+        xsdb_session.sendline("connect -url TCP:127.0.0.1:3121")
         index = xsdb_session.expect(["xsdb%", "Error", pexpect.TIMEOUT], timeout=conn_timeout)
         if index != 0:
             tail = _xsdb_text(xsdb_session)
-            raise RuntimeError(f"XSDB conn failed before tar (no hw_server link). Tail: {tail!r}")
+            raise RuntimeError(f"XSDB hw_server connection failed. Tail: {tail!r}")
 
         # Select target
         xsdb_session.sendline(f"tar {target_id}")
@@ -2280,9 +2282,17 @@ def main():
 
         print("[Step 2b] Console 1: conn + device program (BOOT)...", flush=True)
 
-        child.sendline("conn")
-        child.expect(r'xsdb%', timeout=30)
-        _append_xsdb_buf(xsdb_buf, "xsdb% conn", child, skip_if_empty=True)
+        # Start hw_server bound to all interfaces (not localhost only) and connect to it
+        # This fixes the issue where systest starts hw_server bound to 127.0.0.1:3121 only
+        child.sendline("hw_server -stcp:0.0.0.0:3121 &")
+        child.expect(["xsdb%", pexpect.TIMEOUT], timeout=10)
+
+        child.sendline("connect -url TCP:127.0.0.1:3121")
+        index = child.expect(["xsdb%", "Error", pexpect.TIMEOUT], timeout=30)
+        if index != 0:
+            tail = _xsdb_text(child)
+            raise RuntimeError(f"XSDB hw_server connection failed. Tail: {tail!r}")
+        _append_xsdb_buf(xsdb_buf, "xsdb% hw_server + connect", child, skip_if_empty=True)
 
         # Use board-specific target for BOOT.BIN
         psm_target_id = int(os.environ.get("AIEDBG_XSDB_PROGRAM_TAR", str(boot_target)) or boot_target)
