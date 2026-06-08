@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
-"""Complete AIE Debug Setup with Full Transparency.
+"""AIE Debug Setup - Simplified Single-Mode Setup.
 
 Automates proxy setup and debug server deployment for AIE debugging.
+Uses proper hw_server configuration (hw_server -stcp:0.0.0.0:3121) via aiedbg-deploy.
 Shows all commands and output so users can see exactly what's happening.
 
 Usage: aiedbg-setup --board vek280-4
+
+Note: For XSDB-only access, simply set environment variables manually:
+  export AIEDBG_TARGET=xsdb://farm_host:3121
+  source /proj/xbuilds/2026.1_daily_latest/installs/lin64/2026.1/Vitis/settings64.sh
 """
 
 import argparse
@@ -68,19 +73,20 @@ def create_verbose_ssh_session(host, description):
     return session
 
 
-_ENV_FILE = os.path.expanduser("~/.aiedbg_env")
-
-
-def _write_env_file(farm_host, port=3121):
-    """Write a sourceable shell file and emit export to stdout for eval."""
-    target = f"xsdb://{farm_host}:{port}"
-    with open(_ENV_FILE, "w") as f:
-        f.write(f"export AIEDBG_TARGET={target}\n")
-    os.environ["AIEDBG_TARGET"] = target
-    # stdout: consumed by eval $(aiedbg-setup ...)
-    print(f"export AIEDBG_TARGET={target}")
-    # stderr: visible to user
-    _info(f"AIEDBG_TARGET={target}")
+def _print_success_info(farm_host, device_type=None):
+    """Print environment setup information after successful deployment."""
+    _info("\nSETUP COMPLETE!")
+    _info("=" * 50)
+    _info("Environment configured for TCP debugging via proxy:")
+    _info(f"  AIEDBG_PROXY_HOST={farm_host}")
+    _info("  AIEDBG_PROXY_PORT=15555")
+    _info("\nUsage:")
+    device_example = device_type or "<device_type>"
+    _info(f"  aiedbg --json -d {device_example} scan cores")
+    _info(f"  aiedbg --json -d {device_example} tile list")
+    _info("\nFor XSDB access (if needed):")
+    _info(f"  export AIEDBG_TARGET=xsdb://{farm_host}:3121")
+    _info("  source /proj/xbuilds/2026.1_daily_latest/installs/lin64/2026.1/Vitis/settings64.sh")
 
 
 def _test_tcp_connection(host, port, timeout=5):
@@ -95,55 +101,10 @@ def _test_tcp_connection(host, port, timeout=5):
         return False
 
 
-def _setup_xsdb_mode(farm_host):
-    """Initialise JTAG on farm host for XSDB backend access.
-
-    Assumes hw_server is already running and reachable.
-    This function uses systest/xsdb ``conn`` to ensure the JTAG chain
-    is initialised, then prints usage instructions.
-    """
-
-    # ------------------------------------------------------------------
-    # Step 1: SSH → systest-client → xsdb → conn  (initialise JTAG)
-    # ------------------------------------------------------------------
-    print_step("Connecting to farm host → systest-client → xsdb")
-    try:
-        systest_session = create_verbose_ssh_session(
-            farm_host, "Connecting to farm host for JTAG initialisation"
-        )
-        systest_session.expect([r'\$', r'#', r'>', pexpect.TIMEOUT])
-
-        systest_session.sendline("/opt/systest/common/bin/systest-client")
-        systest_session.expect([r'Systest#', pexpect.TIMEOUT], timeout=30)
-
-        systest_session.sendline("xsdb")
-        systest_session.expect([r'xsdb%', pexpect.TIMEOUT], timeout=20)
-
-        systest_session.sendline("conn")
-        systest_session.expect([r'xsdb%', pexpect.TIMEOUT], timeout=30)
-        _info("XSDB connected to internal hw_server (JTAG initialised)")
-
-        # Exit xsdb back to Systest# — we only needed conn to bring JTAG up
-        systest_session.sendline("exit")
-        systest_session.expect([r'Systest#', pexpect.TIMEOUT], timeout=10)
-    except Exception as e:
-        _info(f"\nERROR: Failed to initialise JTAG via systest/xsdb: {e}")
-        sys.exit(1)
-
-    # ------------------------------------------------------------------
-    # Step 2: Set AIEDBG_TARGET and print usage
-    # ------------------------------------------------------------------
-    _write_env_file(farm_host, port=3121)
-
-    _info(f"\nJTAG initialised on {farm_host}")
-    _info("=" * 50)
-    _info(f"Use:    aiedbg --json scan cores")
-
-    return systest_session
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Debug setup: proxy + debug server + network verification")
+    parser = argparse.ArgumentParser(description="AIE debug setup: proxy + debug server deployment with proper hw_server configuration")
     parser.add_argument("--board", default=None, help="Board name (e.g., vek280-4, vek385-12)")
     parser.add_argument(
         "--host",
@@ -152,13 +113,6 @@ def main():
         help="SSH host running systest-client (alternative to --board). "
              "Skips cluster-ping; board name is parsed from systest-client prompt by aiedbg-deploy. "
              "Mutually exclusive with --board.",
-    )
-    parser.add_argument(
-        "--mode",
-        choices=["elf", "xsdb"],
-        default="elf",
-        help="Setup mode: 'elf' (default) deploys debug ELF + proxy; "
-             "'xsdb' starts hw_server on farm host for direct xsdb:// access.",
     )
     args = parser.parse_args()
 
@@ -169,6 +123,14 @@ def main():
 
     host_mode = bool(args.host)
     board_name = args.board or ""
+
+    # Extract device type for aiedbg commands (e.g., "vek280-4" -> "vek280")
+    device_type = None
+    if board_name:
+        device_type = board_name.split('-')[0] if '-' in board_name else board_name
+    elif host_mode:
+        # For host mode, default to vek280 (most common) - user can override if needed
+        device_type = "vek280"
 
     if host_mode:
         _info(f"\nAIE DEBUG SETUP - Host: {args.host}")
@@ -222,14 +184,7 @@ def main():
             sys.exit(1)
 
     # ===================================================================
-    # MODE BRANCH: xsdb mode skips steps 2-5
-    # ===================================================================
-    if args.mode == "xsdb":
-        _setup_xsdb_mode(farm_host)
-        return
-
-    # ===================================================================
-    # STEP 2: Console Monitoring Setup (elf mode only)
+    # STEP 2: Console Monitoring Setup
     # ===================================================================
     print_step("Setting up Console Monitoring (COM0)")
 
@@ -335,8 +290,12 @@ def main():
         deploy_failed = True
 
     if deploy_failed:
-        _info("\nELF deploy failed. Falling back to xsdb mode...")
-        _write_env_file(farm_host, port=3121)
+        _info("\nELF deploy failed. For XSDB access, set up your environment manually:")
+        _info(f"  export AIEDBG_TARGET=xsdb://{farm_host}:3121")
+        _info("  source /proj/xbuilds/2026.1_daily_latest/installs/lin64/2026.1/Vitis/settings64.sh")
+        device_example = device_type or "<device_type>"
+        _info(f"  aiedbg --json -d {device_example} scan cores")
+        _info("\nNote: aiedbg-deploy automatically sets up proper hw_server configuration")
         sys.exit(1)
 
     # ===================================================================
@@ -386,17 +345,24 @@ def main():
     test_env['AIEDBG_PROXY_PORT'] = '15555'
 
     # Final connection test - only show success if aiedbg command works
-    test_cmd = ["python3", "-m", "aiedbg", "--json", "tile", "list"]
+    # Include device type for proper aiedbg operation
+    if device_type:
+        test_cmd = ["python3", "-m", "aiedbg", "--json", "-d", device_type, "tile", "list"]
+    else:
+        test_cmd = ["python3", "-m", "aiedbg", "--json", "tile", "list"]
     try:
         result = subprocess.run(test_cmd, env=test_env, capture_output=True, text=True, timeout=15)
 
         if result.returncode == 0:
             _info("Connection successful")
+            _print_success_info(farm_host, device_type)
+        else:
+            _info("Connection test failed, but deployment may still be functional")
 
     except subprocess.TimeoutExpired:
-        pass
+        _info("Connection test timed out, but deployment may still be functional")
     except Exception as e:
-        pass
+        _info(f"Connection test error: {e}, but deployment may still be functional")
 
 
 if __name__ == "__main__":

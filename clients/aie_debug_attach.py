@@ -445,14 +445,33 @@ def deploy_elf_to_core(xsdb_session, target_id, elf_path, timeout=30, predow_com
         predow_commands = predow_commands or []
         conn_timeout = max(timeout, 90)
 
-        # Start hw_server bound to all interfaces (not localhost only) and connect to it
-        # This fixes the issue where systest starts hw_server bound to 127.0.0.1:3121 only
-        xsdb_session.sendline("hw_server -stcp:0.0.0.0:3121 &")
-        xsdb_session.expect(["xsdb%", pexpect.TIMEOUT], timeout=10)
+        # Try to connect to existing hw_server first, start new one if needed
+        # This prevents port conflicts when multiple consoles/deployments run
+        connected = False
 
+        # First try connecting to existing hw_server
         xsdb_session.sendline("connect -url TCP:127.0.0.1:3121")
-        index = xsdb_session.expect(["xsdb%", "Error", pexpect.TIMEOUT], timeout=conn_timeout)
-        if index != 0:
+        index = xsdb_session.expect(["xsdb%", "Error", "Connection refused", pexpect.TIMEOUT], timeout=5)
+
+        if index == 0:  # Successfully connected to existing hw_server
+            connected = True
+        else:  # No existing hw_server, start our own
+            # Start hw_server bound to all interfaces (not localhost only)
+            # Use 'exec' as XSDB recommends for shell commands
+            xsdb_session.sendline("exec hw_server -stcp:0.0.0.0:3121 &")
+            xsdb_session.expect(["xsdb%", pexpect.TIMEOUT], timeout=10)
+
+            # Retry connection with delay as hw_server needs time to start
+            for attempt in range(3):
+                xsdb_session.sendline("connect -url TCP:127.0.0.1:3121")
+                index = xsdb_session.expect(["xsdb%", "Error", "Connection refused", pexpect.TIMEOUT], timeout=15)
+                if index == 0:
+                    connected = True
+                    break
+                if attempt < 2:  # Not last attempt
+                    time.sleep(2)  # Wait before retry
+
+        if not connected:
             tail = _xsdb_text(xsdb_session)
             raise RuntimeError(f"XSDB hw_server connection failed. Tail: {tail!r}")
 
@@ -1413,7 +1432,7 @@ def parse_args(args=None):
     """Parse command line arguments for ELF attach on a booted board."""
     parser = argparse.ArgumentParser(
         description="""AIE Debug Attach — load debug-server ELF on a Cortex-A72 (attach-only), or
-reproduce-only BOOT + customer (no debug ELF in the same run).
+customer application deployment BOOT + customer (no debug ELF in the same run).
 
 Attach-only does not program BOOT.BIN or power-cycle; use it when you need to attach immediately
 without changing the board. With ``--apu-core`` omitted, the orchestrator scans ``targets`` for an A72
@@ -1501,7 +1520,7 @@ Examples:
     deploy_group.add_argument('--boot-bin',
                              help='Platform PDI / BOOT.BIN to program the device (``tar`` auto-selected by board: vek280→11, vek385→34; override with '
                                   'AIEDBG_XSDB_PROGRAM_TAR, then device program). '
-                                  'With --customer-elf only: reproduce-only (no debug ELF unless you also '
+                                  'With --customer-elf only: customer application deployment (no debug ELF unless you also '
                                   'pass --elf for one-shot BOOT + customer + debug server). '
                                   'Requires --customer-elf.')
     deploy_group.add_argument('--customer-elf',
@@ -1616,7 +1635,7 @@ def validate_cli_args(args):
     if not args.check_only and not args.elf and not (args.boot_bin and args.customer_elf):
         raise ValueError(
             "Must specify --elf for attach-only (debug server), or use --boot-bin and --customer-elf "
-            "together for reproduce-only (BOOT + customer). Add --elf to the same command for one-shot "
+            "together for customer deployment (BOOT + customer). Add --elf to the same command for one-shot"
             "BOOT + customer + debug server in one systest job (no second BOOT).\n"
             "Use --check-only to probe TCP without attaching."
         )
@@ -1992,7 +2011,7 @@ def main():
     if boot_bin_path and args.elf:
         banner_title = "AIE one-shot: BOOT + customer A72, then debug server (same systest job)"
     elif boot_bin_path:
-        banner_title = "AIE Baremetal Application BOOT.BIN + elf dow (reproduce-only)"
+        banner_title = "AIE Baremetal Application BOOT.BIN + elf deployment"
     elif args.apu_core == 0:
         banner_title = "AIE Debug attach (replaces customer on A72 #0)"
     elif args.apu_core is None:
@@ -2006,7 +2025,7 @@ def main():
     deployment_info = (
         f"ELF: {args.elf}  (dow path: {elf_xsdb_path})"
         if args.elf
-        else "(none — reproduce-only; run attach with --elf later, or add --elf to this command)"
+        else "(none — run attach with --elf later, or add --elf to this command)"
     )
 
     print(f"\n{'=' * 60}")
@@ -2280,16 +2299,29 @@ def main():
 
         child.logfile_read = None
 
-        print("[Step 2b] Console 1: conn + device program (BOOT)...", flush=True)
+        print("[Step 2b] Console 1: hw_server + connect + device program (BOOT)...", flush=True)
 
         # Start hw_server bound to all interfaces (not localhost only) and connect to it
         # This fixes the issue where systest starts hw_server bound to 127.0.0.1:3121 only
+        # Sequence: hw_server -stcp:0.0.0.0:3121 & then connect -url TCP:127.0.0.1:3121
         child.sendline("hw_server -stcp:0.0.0.0:3121 &")
         child.expect(["xsdb%", pexpect.TIMEOUT], timeout=10)
 
-        child.sendline("connect -url TCP:127.0.0.1:3121")
-        index = child.expect(["xsdb%", "Error", pexpect.TIMEOUT], timeout=30)
-        if index != 0:
+        # Allow hw_server time to start before connecting
+        time.sleep(3)
+
+        # Retry connection with delay as hw_server needs time to start
+        connected = False
+        for attempt in range(3):
+            child.sendline("connect -url TCP:127.0.0.1:3121")
+            index = child.expect(["xsdb%", "Error", "Connection refused", pexpect.TIMEOUT], timeout=15)
+            if index == 0:
+                connected = True
+                break
+            if attempt < 2:  # Not last attempt
+                time.sleep(2)  # Wait before retry
+
+        if not connected:
             tail = _xsdb_text(child)
             raise RuntimeError(f"XSDB hw_server connection failed. Tail: {tail!r}")
         _append_xsdb_buf(xsdb_buf, "xsdb% hw_server + connect", child, skip_if_empty=True)
@@ -2312,6 +2344,8 @@ def main():
 
         _append_xsdb_buf(xsdb_buf, "xsdb% device program …", child, skip_if_empty=True)
         time.sleep(3)
+
+        print("[Step 2b] Console 1: BOOT.BIN programming completed successfully", flush=True)
 
         # Use board-specific customer target
         ct = int(os.environ.get("AIEDBG_XSDB_CUSTOMER_TAR", str(elf_target)) or elf_target)
@@ -2372,9 +2406,12 @@ def main():
                     )
                     cleanup_systest_session(child, board_prompt)
                     sys.exit(1)
+
+                # SEQUENTIAL EXECUTION: Console 1 has completed hw_server setup and BOOT.BIN programming
+                # Now start Console 3 to connect to the existing hw_server
                 print(
-                    f"[Step 2b] Console 3: ssh → {second_host} → systest-client → xsdb "
-                    f"→ customer load (tar {ct}) …",
+                    f"[Step 2c] Starting Console 3: ssh → {second_host} → systest-client → xsdb "
+                    f"→ customer load (tar {ct}) (connecting to Console 1's hw_server) …",
                     flush=True,
                 )
                 second_xsdb_child = lab_mod.spawn_ssh_systest_xsdb(

@@ -1,12 +1,12 @@
 """Console entry ``aiedbg-deploy`` — one command for customer-only or full debugger farm deploy.
 
-Purpose: ``--board``, ``--boot-bin``, and ``--customer-elf`` for reproduce-only, or ``--board`` alone
+Purpose: ``--board``, ``--boot-bin``, and ``--customer-elf`` for customer deployment, or ``--board`` alone
 (default debug ELF) for attach-only. Farm host for SSH/TCP checks is resolved via ``cluster-ping`` from
 ``--board`` (same as ``clients/aie_debug_attach.py``).
 
 Usage:
   aiedbg-deploy --board DEVICE-N --boot-bin ~/b.BIN --customer-elf ~/app.elf
-      → reproduce: BOOT + customer ELF only (then run ``aiedbg-deploy --board ...`` for TCP debug server).
+      → customer deployment: BOOT + customer ELF only (then run ``aiedbg-deploy --board ...`` for TCP debug server).
   aiedbg-deploy --customer-only --board DEVICE-N --boot-bin ... --customer-elf ...
       → same BOOT + customer path via deploy_customer_lab.py (no debug-server ELF).
 
