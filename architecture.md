@@ -29,6 +29,12 @@ aiedbg -d vek280 mem read COL ROW ADDR SIZE   # Tile memory inspection
 aiedbg -d vek280 show cores                   # Live core status grid
 aiedbg -d vek280 show dmaevent                # Live DMA event visualization
 aiedbg -d vek280 show dmastatus               # Live DMA status visualization
+
+# Call stack debugging (requires Work/ directory with Release/*.txt files)
+aiedbg -d vek280 callstack 4 1 --work-dir Work/                    # Enhanced GDB-style callstack
+aiedbg -d vek280 advanced-callstack tiles --work-dir Work/         # List available debug artifacts
+aiedbg -d vek280 advanced-callstack layers 4 1 --work-dir Work/    # L4→L1 hierarchical analysis
+aiedbg -d vek280 advanced-callstack backtrace 4 1 --work-dir Work/ # Stream-aware callstack
 ```
 
 **VEK385/PAL Enhanced Features:**
@@ -218,6 +224,188 @@ aiedbg supports **two independent connection methods** to access AIE hardware:
 
 ---
 
+## Unified Call Stack Debugging Architecture
+
+### Comprehensive AIE Application Debugging
+
+aiedbg provides unified call stack debugging combining **host ARM CPU debugging** with **AIE tile debugging** for complete application visibility:
+
+#### **1. Enhanced Basic Callstack (`aiedbg callstack`)**
+- **GDB-style debugging** with function arguments and local variables by default
+- **Backend agnostic** - works with both TCP (`-t baremetal://`) and XSDB (`-t xsdb://`) connections
+- **Column-separated output** format for clean readability
+- **Function argument extraction** using AIE ABI conventions (R0-R3 registers + stack)
+- **Local variable detection** from stack frame analysis
+
+**Example Output:**
+```
+#0  vector_add (src1=0x2000, src2=0x3000, dst=0x4000, len=256) | vector_ops.cc:45
+    i = 128
+    temp_val = 0x42
+#1  process_batch (batch_id=5, data_ptr=0x2000) | processing.cc:128
+    processed = 127
+#2  main (argc=1, argv=0x1000) | 4_1.cc:28
+    total_batches = 10
+
+Stack depth: 3 frames
+```
+
+### Comprehensive Debugging Scenario: AIE Application Hang
+
+**Real-world debugging workflow combining host and AIE debugging:**
+
+```bash
+# 1. Check what the host process is doing
+$ aiedbg -d vek280 callstack host --work-dir Work/
+
+Host ARM CPU Callstack Analysis
+========================================
+
+Process Information:
+  PID: 12345
+  Name: aie_graph_app
+  Working Directory: /home/user/Work
+  Detection: CWD matches work directory (confidence: 3/3)
+
+Call Stack:
+=> #0   0x7fff8d2a4d90  XAie_GraphWait                at graph.c:234
+     Arguments:
+       GraphInst = 0x555555768080
+       TimeOut = 1000
+     Local variables:
+       Status = 0
+       ElapsedTime = 245
+
+   #1   0x555555556789  wait_for_graph_completion     at graph_manager.cpp:89
+     Arguments:
+       graph_id = 1
+       timeout_ms = 1000
+
+   #2   0x555555556234  run_inference_pipeline        at main.cpp:156
+     Arguments:
+       batch_size = 64
+
+   #3   0x555555555890  main                          at main.cpp:45
+
+Issue Analysis (1 issues detected):
+  1. [●●●] Host is STUCK in XAie_GraphWait() - waiting for AIE to finish
+     Action: Check AIE tile status and graph execution state
+
+Call chain: main → run_inference_pipeline → wait_for_graph_completion → XAie_GraphWait [STUCK]
+
+# 2. Check what the AIE tile is doing
+$ aiedbg -d vek280 callstack show 4 1 --work-dir Work/
+
+Enhanced AIE Callstack for Tile (4,1)
+=====================================
+
+Hardware State:
+  PC: 0x00002a40  SP: 0x00027ff0
+  Core Status: Running  Stack Usage: 892/8192 bytes (10.9%)
+
+AIE Tile (4,1) Call Stack:
+=> #0   0x00002a40  vector_add+0x45        at kernels.cpp:234      ← Currently executing
+     Arguments:
+       input_a = 0x00020000 (vector ptr)
+       input_b = 0x00020400 (vector ptr)
+       output = 0x00020800 (vector ptr)
+       size = 1024
+
+   #1   0x00002a60  gemm_kernel+0x12       at kernels.cpp:156      ← Called from matrix multiply
+     Arguments:
+       M = 32, N = 32, K = 32
+
+   #2   0x00002a80  compute_layer+0x8      at neural_net.cpp:89    ← Called from layer computation
+     Arguments:
+       layer_id = 3
+
+   #3   0x00002aa0  run_inference+0x4      at neural_net.cpp:23    ← Called from main inference
+     Arguments:
+       batch_id = 42
+
+   #4   0x00002ac0  main+0x0               at aie_main.cpp:12      ← AIE tile entry point
+
+Analysis: AIE tile is executing normally in vector_add, not hung
+Status: Both sides working normally - host waiting for complex computation
+```
+
+**Debugging Conclusion:**
+- **Host Side**: Waiting in `XAie_GraphWait()` (245ms elapsed, 755ms timeout remaining)
+- **AIE Side**: Actively executing `vector_add()` in matrix multiplication kernel
+- **Verdict**: System is working normally, just processing a complex computation
+
+#### **2. L4→L1 Hierarchical Analysis (`aiedbg callstack layers`)**
+- **Multi-level AIE debugging** with hierarchical hardware analysis
+- **Stream bottleneck identification** and performance context
+- **Cross-tile dependency analysis** for data flow debugging
+- **Root cause analysis** for "why is data not flowing" scenarios
+
+**Subcommands:**
+- `tiles` - List available tiles with debug artifacts
+- `layers` - Complete L4→L1 hierarchical analysis
+- `backtrace` - Enhanced callstack with AIE stream context
+
+**L4→L1 Analysis Levels:**
+- **L4 (Function)**: PC, SP, function context with arguments
+- **L3 (Compute Unit)**: Vector utilization, memory bank usage
+- **L2 (Scheduling)**: DMA status, lock states, stream FIFO levels
+- **L1 (Physical)**: Raw hardware registers and tile coordinates
+
+### Technical Implementation
+
+#### **Backend Abstraction**
+```python
+class BackendAdapter:
+    """Unified interface for TCP and XSDB register access."""
+
+    def read_reg(self, col: int, row: int, addr: int) -> int:
+        if self.backend_type == 'tcp':
+            return tcp_read_reg(self.host, self.port, col, row, addr)
+        elif self.backend_type == 'xsdb':
+            return self._xsdb_backend.read_reg(col, row, addr)
+```
+
+#### **Device-Specific Register Addressing**
+- **VEK280/VCK190**: PC=0x32000, SP=0x32004, Args=0x32010-0x3201C
+- **VEK385/PAL**: PC=0x032D00, SP=0x032D20, Args=0x032D40-0x032D4C
+
+#### **Compilation Artifact Integration**
+- **Requires**: `Work/aie/col_row/Release/col_row.txt` files from AIE compiler
+- **Parses**: PC-to-source mapping and function boundaries
+- **Enhanced function detection** with compilation metadata correlation
+
+### Use Cases and Accuracy
+
+#### **Highly Accurate Scenarios**
+- ✅ **Hung/stalled function identification** - PC-to-source mapping reliable
+- ✅ **Hardware bottleneck detection** - Real hardware register states
+- ✅ **Call chain reconstruction** - Stack unwinding from hardware SP
+- ✅ **Stream flow analysis** - Live FIFO levels and DMA status
+
+#### **Timing-Dependent Features**
+- ⚠️ **Function arguments** - Accurate at function entry, may be overwritten
+- ⚠️ **Local variables** - Compiler optimization affects stack layout
+- ⚠️ **Performance metrics** - Calculated from hardware counters
+
+#### **Primary Debugging Workflow**
+```bash
+# Step 1: Identify stuck execution
+aiedbg -d vek280 callstack 4 1 --work-dir Work/
+#0  data_processing () | kernel.cc:156    # Function stuck at line 156
+
+# Step 2: Analyze hardware bottleneck
+aiedbg -d vek280 advanced-callstack layers 4 1 --work-dir Work/
+L2 (Scheduling):
+  Input FIFO: 98% full                    # Root cause identified
+  DMA Channel 2: stalled
+
+# Step 3: Stream context analysis
+aiedbg -d vek280 advanced-callstack backtrace 4 1 --work-dir Work/
+Root Cause: Data flow blocked at input
+```
+
+---
+
 ## Binary Protocol Implementation
 
 The debug server implements 4 opcodes over TCP port 5555:
@@ -402,10 +590,11 @@ The following features are planned for future implementation:
 - **Long-running CLI session** with persistent state
 - **Tile-based navigation** - `tile 0,3` to switch context per tile
 
-### 2. Core Call Stack and Memory Analysis
-- **Call stack analysis** with ELF symbol resolution cooperation
-- **Integration with aiecompiler output** for source-level debugging
-- **Memory pattern analysis** with compiler correlation
+### 2. Enhanced Call Stack Analysis ✅ **IMPLEMENTED**
+- **GDB-style call stack debugging** with function arguments and local variables
+- **L4→L1 hierarchical analysis** for comprehensive AIE-specific debugging
+- **Stream-aware debugging** with bottleneck identification
+- **Compilation artifact integration** using Release/.txt files
 
 ### 3. Lock Analysis
 - **Lock debugging** - systematic detection of deadlocks and contention

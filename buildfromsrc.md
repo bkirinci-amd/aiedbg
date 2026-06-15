@@ -3,7 +3,6 @@
 Use this document to build debug server ELF files and aiebaremetal example images.
 
 ---
-
 ## 1. Debug server ELF (Method 1: TCP Debug Server - VEK280 only)
 
 From the **aiebaremetal** repository root:
@@ -14,9 +13,7 @@ source /scratch/staff/sdas/aiebaremetal/script/settings.sh 1
 cd example/resnet_debug_adapter
 ./build.sh 2
 ```
-
 This creates `resnet_debug_server_dual_apu.elf` used by `aiedbg-deploy` for VEK280.
-
 ---
 
 ## 2. Test Applications

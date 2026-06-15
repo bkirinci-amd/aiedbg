@@ -129,6 +129,14 @@ export PATH="/proj/xbuilds/2026.1_daily_latest/installs/lin64/2026.1/Vitis/bin:$
 | `scan cores` | Survey all AIE core states | `aiedbg-xsdb --json scan cores` |
 | `reg read COL ROW ADDR` | Read tile-relative register | `aiedbg-xsdb --json reg read 0 3 0x32004` |
 
+### Call Stack Debugging Commands
+| Command | Purpose | Example |
+|---------|---------|---------|
+| `callstack COL ROW` | Enhanced GDB-style callstack | `aiedbg -d vek280 callstack 4 1 --work-dir Work/` |
+| `advanced-callstack tiles` | List debug artifacts | `aiedbg -d vek280 advanced-callstack tiles --work-dir Work/` |
+| `advanced-callstack layers` | L4→L1 hierarchical analysis | `aiedbg -d vek280 advanced-callstack layers 4 1 --work-dir Work/` |
+| `advanced-callstack backtrace` | Stream-aware callstack | `aiedbg -d vek280 advanced-callstack backtrace 4 1 --work-dir Work/` |
+
 ### Advanced Commands for Complex Analysis
 | Command Type | Purpose | Key Registers | Use Case |
 |--------------|---------|---------------|----------|

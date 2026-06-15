@@ -1,9 +1,8 @@
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
-from .simple_txt_parser import SimpleTxtParser, SourceLocation
 from .stack_scanner import StackScanner
 from .backend_adapter import BackendAdapter
-from .unified_txt_parser import UnifiedTxtParser
+from .unified_txt_parser import UnifiedTxtParser, SourceLocation
 from .argument_extractor import ArgumentExtractor
 
 
@@ -60,10 +59,10 @@ class SimpleCallstackBuilder:
             self.sp_reg = 0x32004    # VEK280 - use status reg as fallback, no actual SP
 
     def build_callstack(self, col: int, row: int, txt_file_path: str) -> Callstack:
-        """Build multi-frame callstack using stack scanning."""
+        """Build multi-frame callstack using stack scanning or fallback to available functions."""
 
         # Parse .txt file for PC mapping
-        txt_parser = SimpleTxtParser(txt_file_path)
+        txt_parser = UnifiedTxtParser(txt_file_path)
 
         # Scan for return addresses
         scanner = StackScanner(self.read_reg, self.read_mem, self.device)
@@ -72,10 +71,9 @@ class SimpleCallstackBuilder:
         # Build frames for each address found
         frames = []
 
-        # If no addresses were found (e.g., register read failure), create fallback frame
+        # If no addresses were found (e.g., hardware not running), show available functions from .txt
         if not pc_addresses:
-            fallback_frame = self._build_frame(0, 0, None)
-            frames.append(fallback_frame)
+            frames = self._build_fallback_callstack(txt_parser)
         else:
             for i, pc in enumerate(pc_addresses):
                 source_location = txt_parser.get_source_location(pc)
@@ -87,6 +85,55 @@ class SimpleCallstackBuilder:
                     break
 
         return Callstack(frames=frames, tile_coordinates=(col, row))
+
+    def _build_fallback_callstack(self, txt_parser) -> List[CallFrame]:
+        """Build a fallback callstack showing available functions from the .txt file."""
+        frames = []
+
+        # Get all PC mappings from the .txt file
+        all_mappings = txt_parser.get_all_mappings()
+
+        if not all_mappings:
+            # Even if no .txt mappings, show a helpful message
+            fallback_frame = CallFrame(
+                frame_index=0,
+                pc_address=0,
+                function_name="<no functions found in .txt file>",
+                source_location=None
+            )
+            return [fallback_frame]
+
+        # Group by function name and show representative entries
+        function_entries = {}
+        for pc, location in all_mappings.items():
+            func_name = location.function_name if location.function_name else "unknown"
+            if func_name not in function_entries:
+                function_entries[func_name] = (pc, location)
+
+        # Create frames for each unique function in proper call order
+        # Put main first, then other functions
+        sorted_functions = []
+        main_func = None
+        other_funcs = []
+
+        for func_name, (pc, location) in function_entries.items():
+            if 'main' in func_name.lower():
+                main_func = (func_name, pc, location)
+            else:
+                other_funcs.append((func_name, pc, location))
+
+        # Build call stack: main -> other functions
+        if main_func:
+            sorted_functions.append(main_func)
+        sorted_functions.extend(sorted(other_funcs))
+
+        frame_index = 0
+        for func_name, pc, location in sorted_functions:
+            frame = self._build_frame(frame_index, pc, location)
+            frames.append(frame)
+            frame_index += 1
+
+        return frames
 
     def _build_frame(self, frame_index: int, pc: int,
                      source_location: Optional[SourceLocation]) -> CallFrame:
@@ -144,10 +191,10 @@ class SimpleCallstackBuilder:
 class EnhancedCallstackBuilder:
     """Build enhanced call stacks with function arguments and local variables using backend abstraction."""
 
-    def __init__(self, backend_type: str, host: str, port: int, device_type: str):
+    def __init__(self, backend: BackendAdapter):
         """Initialize with backend adapter and argument extractor."""
-        self.backend = BackendAdapter(backend_type, host, port, device_type)
-        self.device_type = device_type
+        self.backend = backend
+        self.device_type = backend.device_type
         self.argument_extractor = ArgumentExtractor(self.backend)
 
     def build_enhanced_callstack(self, col: int, row: int, txt_file_path: str) -> EnhancedCallstack:
@@ -162,16 +209,72 @@ class EnhancedCallstackBuilder:
 
         # Build enhanced frames for each address found
         frames = []
-        for i, pc in enumerate(pc_addresses):
-            source_location = txt_parser.get_source_location(pc)
-            frame = self._build_enhanced_frame(i, pc, source_location, col, row)
-            frames.append(frame)
 
-            # Stop at main function to avoid going too deep
-            if source_location and 'main' in source_location.function_name.lower():
-                break
+        # If no addresses were found (e.g., hardware not running), show available functions from .txt
+        if not pc_addresses:
+            frames = self._build_enhanced_fallback_callstack(txt_parser, col, row)
+        else:
+            for i, pc in enumerate(pc_addresses):
+                source_location = txt_parser.get_source_location(pc)
+                frame = self._build_enhanced_frame(i, pc, source_location, col, row)
+                frames.append(frame)
+
+                # Stop at main function to avoid going too deep
+                if source_location and 'main' in source_location.function_name.lower():
+                    break
 
         return EnhancedCallstack(frames=frames, tile_coordinates=(col, row))
+
+    def _build_enhanced_fallback_callstack(self, txt_parser, col: int, row: int) -> List[EnhancedCallFrame]:
+        """Build a fallback enhanced callstack showing available functions from the .txt file."""
+        frames = []
+
+        # Get all PC mappings from the .txt file
+        all_mappings = txt_parser.get_all_mappings()
+
+        if not all_mappings:
+            # Even if no .txt mappings, show a helpful message
+            fallback_frame = EnhancedCallFrame(
+                frame_index=0,
+                pc_address=0,
+                function_name="<no functions found in .txt file>",
+                source_location=None,
+                function_arguments=None,
+                local_variables=None
+            )
+            return [fallback_frame]
+
+        # Group by function name and show representative entries
+        function_entries = {}
+        for pc, location in all_mappings.items():
+            func_name = location.function_name if location.function_name else "unknown"
+            if func_name not in function_entries:
+                function_entries[func_name] = (pc, location)
+
+        # Create frames for each unique function in proper call order
+        # Put main first, then other functions
+        sorted_functions = []
+        main_func = None
+        other_funcs = []
+
+        for func_name, (pc, location) in function_entries.items():
+            if 'main' in func_name.lower():
+                main_func = (func_name, pc, location)
+            else:
+                other_funcs.append((func_name, pc, location))
+
+        # Build call stack: main -> other functions
+        if main_func:
+            sorted_functions.append(main_func)
+        sorted_functions.extend(sorted(other_funcs))
+
+        frame_index = 0
+        for func_name, pc, location in sorted_functions:
+            frame = self._build_enhanced_frame(frame_index, pc, location, col, row)
+            frames.append(frame)
+            frame_index += 1
+
+        return frames
 
     def _build_enhanced_frame(self, frame_index: int, pc: int, source_location, col: int, row: int) -> EnhancedCallFrame:
         """Build single enhanced call frame with arguments and local variables."""

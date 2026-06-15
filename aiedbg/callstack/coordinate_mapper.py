@@ -11,7 +11,7 @@ class CoordinateMapper:
 
     def get_release_directory(self, col: int, row: int) -> Path:
         """Get Release directory path for tile coordinates."""
-        return self.work_dir / "Work" / "aie" / f"{col}_{row}" / "Release"
+        return self.work_dir / "aie" / f"{col}_{row}" / "Release"
 
     def logical_to_physical(self, col: int, row: int) -> Tuple[int, int]:
         """Convert logical coordinates to physical tile coordinates.
