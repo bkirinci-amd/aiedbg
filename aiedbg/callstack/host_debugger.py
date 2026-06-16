@@ -186,6 +186,14 @@ class GdbBackend:
         self.timeout = timeout
         self._attached_pid = None
 
+    def __enter__(self):
+        """Context manager entry."""
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        """Context manager exit with cleanup."""
+        self._cleanup()
+
     def attach_to_process(self, pid: int) -> bool:
         """Attach GDB to the specified process."""
         try:
@@ -314,12 +322,23 @@ class GdbBackend:
         self._cleanup()
 
     def _cleanup(self):
-        """Clean up GDB process."""
+        """Clean up GDB process with robust error handling."""
         if self.gdb_process:
             try:
-                self.gdb_process.close()
-            except:
+                # Try to gracefully quit GDB first
+                if self.gdb_process.isalive():
+                    self.gdb_process.sendline('quit')
+                    self.gdb_process.expect(pexpect.EOF, timeout=2)
+            except (pexpect.EOF, pexpect.TIMEOUT, OSError):
+                # Graceful quit failed, force close
                 pass
+
+            try:
+                self.gdb_process.close()
+            except (OSError, AttributeError):
+                # Process already closed or invalid
+                pass
+
             self.gdb_process = None
         self._attached_pid = None
 
@@ -352,21 +371,30 @@ class GdbBackend:
 
         # Parse frame header: #0 0x... in function_name (...) at source:line
         header_match = re.match(
-            r'^#(\d+)\s+0x([0-9a-fA-F]+)\s+in\s+([^\s]+).*?(?:at\s+(.+?):\d+)?',
+            r'^#(\d+)\s+0x([0-9a-fA-F]+)\s+in\s+([^\s(]+).*?at\s+([^:]+):(\d+)',
             lines[0]
         )
+
+        # If the above fails, try without source location
+        if not header_match:
+            header_match = re.match(
+                r'^#(\d+)\s+0x([0-9a-fA-F]+)\s+in\s+([^\s(]+)',
+                lines[0]
+            )
 
         if not header_match:
             return None
 
-        frame_num, addr_hex, function_name, source_file = header_match.groups()
+        groups = header_match.groups()
+        frame_num, addr_hex, function_name = groups[:3]
 
-        # Extract source location
+        # Check if we have source location information
         source_location = None
-        if source_file:
-            line_match = re.search(r'at\s+.+?:(\d+)', lines[0])
-            if line_match:
-                source_location = f"{source_file}:{line_match.group(1)}"
+        if len(groups) >= 5:  # Full match with source location
+            source_file = groups[3]
+            line_num = groups[4]
+            if source_file and line_num:
+                source_location = f"{source_file}:{line_num}"
 
         # Parse arguments and locals from remaining lines
         args = {}

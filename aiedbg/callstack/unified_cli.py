@@ -9,13 +9,46 @@ import sys
 import os
 import json
 import click
+import shutil
 from pathlib import Path
 from typing import Optional
+from click.testing import CliRunner
 
 from .backend_adapter import BackendAdapter
 from .simple_cli import handle_enhanced_callstack_print, get_backend_from_context
 from .debug_cli import discover_debug_tiles, parse_backend_url
 from .host_cli import handle_host_debugging, discover_processes_command
+from .simple_callstack import EnhancedCallstackBuilder
+
+
+def check_dependencies() -> None:
+    """Check that required dependencies are available."""
+    missing_deps = []
+
+    # Check for GDB (needed for host debugging)
+    if not shutil.which('gdb'):
+        missing_deps.append("gdb - required for host debugging")
+
+    # Check for psutil (needed for process analysis)
+    try:
+        import psutil
+    except ImportError:
+        missing_deps.append("psutil - required for process discovery")
+
+    if missing_deps:
+        click.echo("Warning: Missing optional dependencies:", err=True)
+        for dep in missing_deps:
+            click.echo(f"  - {dep}", err=True)
+        click.echo("Some features may not work correctly.", err=True)
+
+
+def handle_backend_error(e: Exception, operation: str = "operation") -> None:
+    """Handle backend connection errors consistently."""
+    if "Connection refused" in str(e) or "timeout" in str(e).lower():
+        click.echo(f"Connection error (backend unavailable): {e}", err=True)
+        click.echo("Note: This is expected when target hardware is not accessible", err=True)
+    else:
+        click.echo(f"Backend error during {operation}: {e}", err=True)
 
 
 def handle_show_command(args, host: str, port: int, device_type: str) -> int:
@@ -33,7 +66,6 @@ def handle_show_command(args, host: str, port: int, device_type: str) -> int:
         backend_adapter = BackendAdapter('tcp', host, port, device_type)
 
         # Build enhanced callstack
-        from .simple_callstack import EnhancedCallstackBuilder
         builder = EnhancedCallstackBuilder(backend_adapter)
         callstack_result = builder.build_enhanced_callstack(args.col, args.row, str(txt_file_path))
 
@@ -119,6 +151,9 @@ def get_backend_adapter(target: Optional[str] = None, device_type: str = 'vek280
 @click.pass_context
 def callstack(ctx, work_dir, device_type, target, json_output):
     """Comprehensive AIE application debugging: host ARM CPU and AIE tile analysis."""
+    # Check dependencies on first run
+    check_dependencies()
+
     ctx.ensure_object(dict)
     ctx.obj['work_dir'] = work_dir
     ctx.obj['device_type'] = device_type
@@ -622,10 +657,6 @@ def handle_unified_callstack(args, host: str, port: int, device_type: str, json_
 
     # Execute the unified CLI
     try:
-        # Import here to avoid circular imports
-        import sys
-        from click.testing import CliRunner
-
         runner = CliRunner()
         result = runner.invoke(callstack, cmd_args[1:])  # Skip 'callstack' itself
 
