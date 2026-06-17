@@ -326,6 +326,81 @@ def _cmd_scan_cores(
             )
 
 
+def _cmd_scan_dma_with_performance(
+    host: str,
+    port: int,
+    tiles: list[dict],
+    *,
+    as_json: bool,
+    device_type: str,
+    enable_performance: bool = False,
+) -> dict | None:
+    """Scan DMA with optional performance analysis.
+
+    Args:
+        host: Target host
+        port: Target port
+        tiles: List of tiles to scan
+        as_json: Whether to output JSON
+        device_type: Device type string
+        enable_performance: Whether to enable performance analysis
+
+    Returns:
+        JSON output dict if as_json=True, otherwise None
+    """
+    if enable_performance:
+        from aiedbg.dma_performance import DMAPerformanceAnalyzer
+
+        # Create a backend wrapper that uses the host/port for register access
+        class BaremetalWrapper:
+            def __init__(self, host: str, port: int):
+                self.host = host
+                self.port = port
+
+            def read_regs_sequence(self, reqs):
+                from aiedbg.baremetal import read_regs_sequence
+                return read_regs_sequence(self.host, self.port, reqs)
+
+        backend = BaremetalWrapper(host, port)
+        analyzer = DMAPerformanceAnalyzer(backend)
+
+        # Analyze performance for each tile
+        results = []
+        for tile in tiles:
+            if tile["kind"] == "aie":
+                col, row = int(tile["col"]), int(tile["row"])
+                perf_data = analyzer.analyze_tile_performance(col, row)
+
+                tile_result = {
+                    "col": col,
+                    "row": row,
+                    "tile_type": "aie",
+                    "performance": perf_data
+                }
+                results.append(tile_result)
+
+        output = {
+            "command": "scan dma",
+            "device": device_type,
+            "performance_analysis": {"enabled": True},
+            "tiles": results
+        }
+
+        if as_json:
+            return output
+        else:
+            print(f"DMA Performance Analysis - {device_type}")
+            for tile in results:
+                print(f"  Tile({tile['col']},{tile['row']})")
+                for channel, metrics in tile["performance"]["channels"].items():
+                    print(f"    {channel}: {metrics['bandwidth_mbps']:.1f} MB/s, "
+                          f"{metrics['utilization_pct']:.1f}% util")
+            return None
+    else:
+        # Fall back to regular DMA scan
+        return _cmd_scan_dma_baremetal(host, port, tiles, as_json=as_json, device_type=device_type)
+
+
 def _cmd_scan_dma_baremetal(
     host: str,
     port: int,
@@ -762,6 +837,64 @@ def _run_xsdb(args: argparse.Namespace, host: str, port: int, device_type: str) 
                 print("\n[aiedbg] Interrupted by user")
                 return 0
 
+        if args.command == "callstack":
+            # Handle unified callstack command with XSDB backend
+            from aiedbg.callstack.unified_cli import handle_unified_callstack
+            return handle_unified_callstack(args, host, port, device_type)
+
+        if args.command == "advanced-callstack":
+            # Handle advanced callstack command with XSDB backend
+            from aiedbg.callstack.advanced_cli import BaremetalClient
+            from aiedbg.callstack.txt_parser import TxtParser
+            from aiedbg.callstack.l4_l1_state import L4L1StateReader
+            from aiedbg.callstack.stream_callstack import StreamCallStackReconstructor
+            from pathlib import Path
+
+            try:
+                # Create a wrapper that uses XSDB backend for register reads
+                class XsdbClientWrapper:
+                    def __init__(self, backend):
+                        self.backend = backend
+
+                    def read_register(self, col: int, row: int, addr: int) -> int:
+                        return self.backend.read_reg(col, row, addr)
+
+                client = XsdbClientWrapper(be)
+
+                if args.advanced_callstack_action == "tiles":
+                    work_path = Path(args.work_dir)
+                    aie_dir = work_path / "aie"
+
+                    if not aie_dir.exists():
+                        if args.json:
+                            print(json.dumps({"error": f"AIE directory not found: {aie_dir}"}))
+                        else:
+                            print(f"Error: AIE directory not found: {aie_dir}")
+                        return 1
+
+                    print("Available AIE Tiles for Call Stack Analysis:")
+                    print()
+                    print("Col Row  Release Dir                    Artifacts")
+                    print("--- ---  -----------------------------  ---------")
+
+                    for tile_dir in sorted(aie_dir.iterdir()):
+                        if tile_dir.is_dir() and "_" in tile_dir.name:
+                            release_dir = tile_dir / "Release"
+                            if release_dir.exists():
+                                col, row = tile_dir.name.split("_")
+                                artifacts = "TXT" if list(release_dir.glob("*.txt")) else "NONE"
+                                print(f"{int(col):3} {int(row):3}  {str(release_dir):<29}  {artifacts}")
+                    return 0
+
+                # For backtrace and layers, we'd need to adapt the existing logic
+                # This is a placeholder - the full implementation would need more XSDB integration
+                print("Advanced callstack backtrace/layers not yet fully implemented for XSDB backend")
+                return 1
+
+            except Exception as e:
+                print(f"Error: {e}", file=sys.stderr)
+                return 1
+
     return 2
 
 
@@ -781,6 +914,11 @@ Available Commands:
   reg lookup SCOPE REGISTER              Find register addresses by name (VEK385/PAL only)
   mem read COL ROW ADDR NWORDS           Read tile memory (up to 256 words)
   show {cores,dmaevent,dmastatus}        Real-time visualizations (use 'aiedbg show --help' for details)
+  callstack show COL ROW                 Enhanced GDB-style call stack for AIE tile (requires --work-dir)
+  callstack host                         Host ARM CPU callstack and process debugging (requires --work-dir)
+  callstack tiles                        List available tiles with call stack artifacts (requires --work-dir)
+  callstack layers COL ROW               Complete L4→L1 hierarchical analysis (requires --work-dir)
+  callstack stream COL ROW               Stream-aware callstack with bottleneck analysis (requires --work-dir)
 
 VEK385/PAL Features:
   Named Register Access:                 Use register names instead of hex addresses
@@ -849,6 +987,9 @@ Connection:
     p_sc = sub.add_parser("scan", help="Hardware survey: 'cores' reads status register; 'dma' reads DMA event status")
     _add_host_port(p_sc)
     p_sc.add_argument("scan_action", choices=["cores", "dma"], help="cores: core status; dma: DMA channel events")
+    p_sc.add_argument("--performance", action="store_true", help="Enable DMA performance monitoring (bandwidth, timing)")
+    p_sc.add_argument("--bandwidth", action="store_true", help="Focus on bandwidth analysis")
+    p_sc.add_argument("--timing", action="store_true", help="Focus on transfer timing analysis")
 
     p_reg = sub.add_parser("reg", help="Register access: read/write/read-mmio/write-mmio (32-bit operations)")
     # --host/--port must appear on `reg` before the sub-action, e.g.
@@ -915,15 +1056,72 @@ Status Indicators:
     psh_dmastatus = show_sub.add_parser("dmastatus", help="Live DMA status grid")
     psh_dmastatus.add_argument("-i", "--interval", type=int, default=5, help="refresh interval in seconds (default: 5)")
 
+    # ── unified callstack (NEW: replaces callstack + advanced-callstack) ──
+    p_callstack = sub.add_parser("callstack", help="Comprehensive AIE application debugging: host ARM CPU and AIE tile analysis")
+    _add_host_port(p_callstack)
+    callstack_sub = p_callstack.add_subparsers(dest="callstack_action", required=True)
+
+    # callstack show: Enhanced GDB-style callstack for AIE tile (replaces old 'callstack')
+    cs_show = callstack_sub.add_parser("show", help="Enhanced GDB-style callstack for AIE tile")
+    cs_show.add_argument("col", type=int, help="tile column (logical coordinate from directory name like 1_2)")
+    cs_show.add_argument("row", type=int, help="tile row (logical coordinate from directory name like 1_2)")
+    cs_show.add_argument("--work-dir", required=True, help="Work directory containing Work/aie/*/Release/ artifacts")
+
+    # callstack host: Host ARM CPU debugging (NEW)
+    cs_host = callstack_sub.add_parser("host", help="Host ARM CPU callstack and process debugging")
+    cs_host.add_argument("--work-dir", required=True, help="Work directory to search for AIE processes")
+    cs_host.add_argument("--pid", type=int, help="Specific process ID to debug")
+    cs_host.add_argument("--discover", action="store_true", help="Just discover processes, don't debug")
+
+    # callstack tiles: List available tiles (replaces 'advanced-callstack tiles')
+    cs_tiles = callstack_sub.add_parser("tiles", help="List available tiles with debug artifacts")
+    cs_tiles.add_argument("--work-dir", required=True, help="Work directory containing aie/*/Release/ artifacts")
+
+    # callstack layers: L4→L1 analysis (replaces 'advanced-callstack layers')
+    cs_layers = callstack_sub.add_parser("layers", help="Complete L4→L1 hierarchical analysis")
+    cs_layers.add_argument("col", type=int, help="tile column (logical coordinate)")
+    cs_layers.add_argument("row", type=int, help="tile row (logical coordinate)")
+    cs_layers.add_argument("--work-dir", required=True, help="Work directory containing aie/*/Release/ artifacts")
+
+    # callstack stream: Stream-aware analysis (replaces 'advanced-callstack backtrace')
+    cs_stream = callstack_sub.add_parser("stream", help="Stream-aware AIE callstack with bottleneck analysis")
+    cs_stream.add_argument("col", type=int, help="tile column (logical coordinate)")
+    cs_stream.add_argument("row", type=int, help="tile row (logical coordinate)")
+    cs_stream.add_argument("--work-dir", required=True, help="Work directory containing aie/*/Release/ artifacts")
+    cs_stream.add_argument("--enhanced", action="store_true", help="Use enhanced callstack with function arguments")
+
+    # ── legacy commands (DEPRECATED - to be removed in future version) ──
+    p_legacy_callstack = sub.add_parser("callstack-legacy", help="[DEPRECATED] Legacy callstack syntax for backward compatibility")
+    _add_host_port(p_legacy_callstack)
+    p_legacy_callstack.add_argument("col", type=int, help="tile column (logical coordinate)")
+    p_legacy_callstack.add_argument("row", type=int, help="tile row (logical coordinate)")
+    p_legacy_callstack.add_argument("--work-dir", required=True, help="Work directory containing aie/*/Release/ artifacts")
+
+    p_advanced_callstack = sub.add_parser("advanced-callstack", help="[DEPRECATED] Use 'callstack layers/stream' instead")
+    _add_host_port(p_advanced_callstack)
+    advanced_callstack_sub = p_advanced_callstack.add_subparsers(dest="advanced_callstack_action", required=True)
+
+    acs_backtrace = advanced_callstack_sub.add_parser("backtrace", help="[DEPRECATED] Use 'callstack stream' instead")
+    acs_backtrace.add_argument("col", type=int, help="tile column (0-based)")
+    acs_backtrace.add_argument("row", type=int, help="tile row (0-based)")
+    acs_backtrace.add_argument("--work-dir", required=True, help="Work directory containing aie/*/Release/ artifacts")
+
+    acs_layers = advanced_callstack_sub.add_parser("layers", help="[DEPRECATED] Use 'callstack layers' instead")
+    acs_layers.add_argument("col", type=int, help="tile column (0-based)")
+    acs_layers.add_argument("row", type=int, help="tile row (0-based)")
+    acs_layers.add_argument("--work-dir", required=True, help="Work directory containing aie/*/Release/ artifacts")
+
+    acs_tiles = advanced_callstack_sub.add_parser("tiles", help="[DEPRECATED] Use 'callstack tiles' instead")
+    acs_tiles.add_argument("--work-dir", required=True, help="Work directory containing aie/*/Release/ artifacts")
+
     args = root.parse_args()
 
     # Parse device specification
     try:
         device_type, board_name = parse_device_spec(getattr(args, 'device_spec', None))
         # Backward compatibility: handle legacy --device-type
-        if hasattr(args, 'device_type') and device_type and not device_type:
-            device_type, board_name = parse_device_spec(device_type)
-        device_type = device_type
+        if hasattr(args, 'device_type') and args.device_type and not device_type:
+            device_type, board_name = parse_device_spec(str(args.device_type))
         args.board_name = board_name
     except ValueError as e:
         print(f"aiedbg: {e}", file=sys.stderr)
@@ -963,7 +1161,7 @@ Status Indicators:
     # ── Baremetal TCP backend (existing) ──
     # ── Baremetal TCP backend ──
     # Require device specification for consistency
-    if args.command in ["tile", "scan", "reg", "mem", "show"] and not device_type:
+    if args.command in ["tile", "scan", "reg", "mem", "show", "advanced-callstack", "callstack"] and not device_type:
         print("aiedbg: Device specification required (use -d DEVICE)", file=sys.stderr)
         print(f"aiedbg: Available devices: {', '.join(sorted(DEVICE_CONFIGS))}", file=sys.stderr)
         return 2
@@ -972,7 +1170,7 @@ Status Indicators:
         # Type assertion - device_type is guaranteed to be non-None due to validation above
         device_type: str = device_type  # type: ignore
 
-        if args.command == "tile" and args.tile_action == "list":
+        if args.command == "tile" and hasattr(args, 'tile_action') and args.tile_action == "list":
             info = get_device_info(host, port)
             _announce_connection(host, port, args.json)
             cfg = DEVICE_CONFIGS[device_type]
@@ -992,24 +1190,23 @@ Status Indicators:
             )
             return 0
         if args.command == "scan" and args.scan_action == "dma":
-            from aiedbg.dma_status import (
-                CHANNEL_ORDER,
-                DMA_STATUS_OFFSETS,
-                MEM_EVENT_STATUS_OFFSETS,
-                SHIM_DMA_STATUS_OFFSETS,
-                SHIM_EVENT_STATUS_OFFSETS,
-                decode_aie_channel_status,
-                decode_shim_channel_status,
-                decode_shim_tile_dma,
-                decode_tile_dma,
-            )
-
             info = get_device_info(host, port)
             _announce_connection(host, port, args.json)
             cfg = DEVICE_CONFIGS[device_type]
             info = DeviceInfo(num_rows=cfg["rows"], num_cols=cfg["cols"], backend_id=info.backend_id)
             tiles = enumerate_tiles(info.num_cols, info.num_rows)
-            _cmd_scan_dma_baremetal(host, port, tiles, as_json=args.json, device_type=device_type)
+
+            # Check for performance monitoring flags
+            enable_performance = getattr(args, 'performance', False) or getattr(args, 'bandwidth', False) or getattr(args, 'timing', False)
+
+            if enable_performance:
+                result = _cmd_scan_dma_with_performance(
+                    host, port, tiles, as_json=args.json, device_type=device_type, enable_performance=True
+                )
+                if result is not None and args.json:
+                    _json_print(result)
+            else:
+                _cmd_scan_dma_baremetal(host, port, tiles, as_json=args.json, device_type=device_type)
             return 0
         if args.command == "reg":
             if args.reg_action == "read":
@@ -1179,6 +1376,164 @@ Status Indicators:
             except KeyboardInterrupt:
                 print("\n[aiedbg] Interrupted by user")
                 return 0
+
+        if args.command == "advanced-callstack":
+            # [DEPRECATED] Show deprecation warning and redirect to new commands
+            print("Warning: 'advanced-callstack' is deprecated. Use 'callstack layers/stream' instead.", file=sys.stderr)
+
+            # Announce connection for callstack commands
+            _announce_connection(host, port, args.json)
+
+            # Import advanced callstack functionality
+            from aiedbg.callstack.advanced_cli import BaremetalClient
+            from aiedbg.callstack.txt_parser import TxtParser
+            from aiedbg.callstack.l4_l1_state import L4L1StateReader
+            from aiedbg.callstack.stream_callstack import StreamCallStackReconstructor
+            from pathlib import Path
+
+            try:
+                client = BaremetalClient(host, port)
+
+                if args.advanced_callstack_action == "tiles":
+                    work_path = Path(args.work_dir)
+                    aie_dir = work_path / "aie"
+
+                    if not aie_dir.exists():
+                        print(f"Error: AIE directory not found: {aie_dir}", file=sys.stderr)
+                        return 1
+
+                    print("Available AIE Tiles for Call Stack Analysis:")
+                    print("")
+                    print("Col Row  Release Dir                    Artifacts")
+                    print("--- ---  -----------------------------  ---------")
+
+                    for tile_dir in aie_dir.iterdir():
+                        if tile_dir.is_dir() and '_' in tile_dir.name:
+                            try:
+                                col, row = map(int, tile_dir.name.split('_'))
+                                release_dir = tile_dir / "Release"
+
+                                artifacts = []
+                                if release_dir.exists():
+                                    if list(release_dir.glob("*.txt")):
+                                        artifacts.append("TXT")
+                                    if list(release_dir.glob("*.calltree")):
+                                        artifacts.append("CALL")
+                                    if list(release_dir.glob("*.map")):
+                                        artifacts.append("MAP")
+
+                                artifacts_str = "+".join(artifacts) if artifacts else "None"
+                                print(f"{col:3d} {row:3d}  {str(release_dir):30s} {artifacts_str}")
+
+                            except ValueError:
+                                continue
+                    return 0
+
+                elif args.advanced_callstack_action in ["backtrace", "layers"]:
+                    col, row = args.col, args.row
+
+                    if args.advanced_callstack_action == "layers":
+                        state_reader = L4L1StateReader(client, device_type)
+                        state = state_reader.get_multilevel_state(col, row)
+
+                        print(f"L4→L1 Analysis for Tile ({col},{row}):")
+                        print("")
+
+                        print("L4 Computation Semantic:")
+                        print(f"  PC: 0x{state.L4.pc:08x}")
+                        print(f"  Function: {state.L4.function_context or 'unknown'}")
+                        print(f"  Source: {state.L4.source_location or 'unknown'}")
+                        print(f"  Status: {state.L4.call_status}")
+                        print("")
+
+                        print("L3 Computation Unit:")
+                        print(f"  Vector Utilization: {state.L3.vector_utilization or 'unknown'}%")
+                        print(f"  Core Utilization: {state.L3.core_utilization or 'unknown'}%")
+                        print(f"  Memory Banks: {len(state.L3.memory_banks or {})} banks")
+                        print("")
+
+                        print("L2 Scheduling Logic:")
+                        print(f"  DMA Channels: {state.L2.dma_channels}")
+                        print(f"  Locks: {state.L2.locks}")
+                        print(f"  Stream FIFOs: {state.L2.stream_fifos}")
+                        print("")
+
+                        print("L1 Physical:")
+                        print(f"  Tile Coordinates: {state.L1.tile_coordinates}")
+                        print(f"  Hardware Status: 0x{state.L1.hardware_status:08x}")
+                        print(f"  Registers: {len(state.L1.raw_registers)} registers")
+                        return 0
+
+                    elif args.advanced_callstack_action == "backtrace":
+                        # Find Release directory for this core
+                        work_path = Path(args.work_dir)
+                        release_dir = work_path / "aie" / f"{col}_{row}" / "Release"
+
+                        if not release_dir.exists():
+                            print(f"Error: Release directory not found: {release_dir}", file=sys.stderr)
+                            return 1
+
+                        # Find required artifacts
+                        txt_files = list(release_dir.glob("*.txt"))
+
+                        if not txt_files:
+                            print(f"Error: No .txt file found in {release_dir}", file=sys.stderr)
+                            return 1
+
+                        # Initialize components
+                        txt_parser = TxtParser(str(txt_files[0]))
+                        state_reader = L4L1StateReader(client, device_type)
+                        reconstructor = StreamCallStackReconstructor(txt_parser, None, state_reader)
+
+                        # Reconstruct call stack
+                        callstack_result = reconstructor.reconstruct_callstack(col, row, str(release_dir))
+
+                        if args.json:
+                            import json
+                            output = {
+                                "command": "callstack backtrace",
+                                "col": col,
+                                "row": row,
+                                "frames": [
+                                    {
+                                        "frame": f"#{frame.frame_index}",
+                                        "function": frame.function_name,
+                                        "source": frame.source_location,
+                                        "pc": f"0x{frame.pc_address:08x}",
+                                        "L4_context": frame.L4_context,
+                                        "stream_context": frame.stream_context
+                                    }
+                                    for frame in callstack_result.frames
+                                ],
+                                "call_analysis": {
+                                    "current_function": callstack_result.frames[0].function_name,
+                                    "tile": callstack_result.tile_coordinates,
+                                    "call_issue": callstack_result.call_issue,
+                                    "stack_usage": callstack_result.stack_usage
+                                },
+                                "stream_analysis": {
+                                    "connections": callstack_result.stream_connections,
+                                    "data_flow": callstack_result.data_flow_analysis
+                                }
+                            }
+                            print(json.dumps(output, indent=2))
+                        else:
+                            # GDB-style output
+                            output = reconstructor.format_gdb_style_output(callstack_result)
+                            print(output)
+                        return 0
+
+            except Exception as e:
+                print(f"Error: {e}", file=sys.stderr)
+                return 1
+
+        if args.command == "callstack":
+            # Handle unified callstack command
+            _announce_connection(host, port, args.json)
+
+            from aiedbg.callstack.unified_cli import handle_unified_callstack
+            return handle_unified_callstack(args, host, port, device_type, args.json)
+
     except (ProtocolError, OSError, ConnectionError, ValueError) as e:
         print(f"aiedbg: {e}", file=sys.stderr)
         return 1
@@ -1189,3 +1544,4 @@ Status Indicators:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

@@ -323,7 +323,7 @@ def main() -> int:
         type=Path,
         default=None,
         help="Debug server ELF. With --boot-bin + --customer-elf: same-run attach after customer load "
-        "(omit for reproduce-only, then run attach-only separately).",
+        "(omit for customer deployment only, then run attach-only separately).",
     )
     p.add_argument(
         "--board-ip",

@@ -94,3 +94,6 @@ exclude = [
 pythonpath = [
     "."
 ]
+markers = [
+    "integration: end-to-end integration tests",
+]

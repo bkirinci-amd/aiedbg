@@ -737,14 +737,27 @@ def run_second_console_customer_xsdb(
     mirror_stdout: bool,
     transcript_tag: str = "console2",
 ) -> tuple[bool, str | None]:
-    """Customer XSDB: ``conn`` → ``tar`` → ``rst`` → ``dow`` → ``con``; optional COM0 after ``con`` on same PTY."""
+    """Customer XSDB: ``connect to existing hw_server`` → ``tar`` → ``rst`` → ``dow`` → ``con``; optional COM0 after ``con`` on same PTY."""
     lab = (transcript_tag or "console2").strip() or "console2"
     board_prompt = rf"\[{re.escape(boardname)}\]\s*Systest[#>]"
     try:
         child.logfile_read = sys.stdout if mirror_stdout else None
-        child.sendline("conn")
-        child.expect(r"xsdb%", timeout=30)
-        _append_xsdb_step(xsdb_log, f"{lab} xsdb% conn", child.before, skip_if_empty=True)
+
+        # Connect to existing hw_server (started by Console 1)
+        # Retry connection in case hw_server is still starting up
+        connected = False
+        for attempt in range(3):
+            child.sendline("connect -url TCP:127.0.0.1:3121")
+            index = child.expect([r"xsdb%", "Error", "Connection refused"], timeout=15)
+            if index == 0:
+                connected = True
+                break
+            if attempt < 2:  # Not last attempt
+                time.sleep(2)  # Wait before retry
+
+        if not connected:
+            raise RuntimeError(f"XSDB connection to existing hw_server failed in {lab}")
+        _append_xsdb_step(xsdb_log, f"{lab} xsdb% connect (to existing hw_server)", child.before, skip_if_empty=True)
 
         child.sendline(f"tar {apu_tar}")
         child.expect(r"xsdb%", timeout=30)
@@ -1089,12 +1102,24 @@ def main() -> int:
                     flush=True,
                 )
         else:
-            print("[Step 3] Single XSDB session: conn, device program, then APU load.", flush=True)
+            print("[Step 3] Single XSDB session: connect to existing hw_server, device program, then APU load.", flush=True)
         child.logfile_read = None
 
-        child.sendline("conn")
-        child.expect(r"xsdb%", timeout=30)
-        _append_xsdb_step(xsdb_log, "xsdb% conn", child.before, skip_if_empty=True)
+        # Connect to existing hw_server (started by Console 1)
+        # Retry connection in case hw_server is still starting up
+        connected = False
+        for attempt in range(3):
+            child.sendline("connect -url TCP:127.0.0.1:3121")
+            index = child.expect([r"xsdb%", "Error", "Connection refused"], timeout=15)
+            if index == 0:
+                connected = True
+                break
+            if attempt < 2:  # Not last attempt
+                time.sleep(2)  # Wait before retry
+
+        if not connected:
+            raise RuntimeError("XSDB connection to existing hw_server failed")
+        _append_xsdb_step(xsdb_log, "xsdb% connect (to existing hw_server)", child.before, skip_if_empty=True)
 
         child.sendline(f"tar {args.program_tar}")
         child.expect(r"xsdb%", timeout=30)

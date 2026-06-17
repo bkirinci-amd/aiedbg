@@ -145,6 +145,147 @@ aiedbg mem read 0 3 0x0 16
 aiedbg --json mem read 0 3 0x0 64
 ```
 
+## Unified Call Stack Debugging
+
+**Comprehensive AIE application debugging: host ARM CPU and AIE tile analysis.**
+
+### Unified Command Structure
+
+The new `callstack` command combines host and AIE debugging in a single interface:
+
+```bash
+aiedbg callstack show 4 1 --work-dir Work/               # Enhanced AIE tile callstack
+aiedbg callstack host --work-dir Work/                   # Host ARM CPU debugging
+aiedbg callstack tiles --work-dir Work/                  # List available tiles
+aiedbg callstack layers 4 1 --work-dir Work/             # L4→L1 hierarchical analysis
+aiedbg callstack stream 4 1 --work-dir Work/             # Stream-aware analysis
+```
+
+### AIE Tile Debugging (`callstack show`)
+```bash
+# Enhanced callstack with function arguments (requires Work/ directory)
+aiedbg -d vek280 callstack show 4 1 --work-dir Work/
+aiedbg --json -d vek280 callstack show 4 1 --work-dir Work/  # JSON output
+```
+
+**Expected Output Format:**
+```
+Enhanced AIE Callstack for Tile (4,1)
+=====================================
+
+Hardware State:
+  PC: 0x00002a40  SP: 0x00027ff0
+  Core Status: Running  Stack Usage: 892/8192 bytes (10.9%)
+
+AIE Tile (4,1) Call Stack:
+=> #0   0x00002a40  vector_add+0x45        at kernels.cpp:234      ← Currently executing
+     Arguments:
+       input_a = 0x00020000 (vector ptr)
+       input_b = 0x00020400 (vector ptr)
+       output = 0x00020800 (vector ptr)
+       size = 1024
+
+   #1   0x00002a60  gemm_kernel+0x12       at kernels.cpp:156      ← Called from matrix multiply
+     Arguments:
+       M = 32, N = 32, K = 32
+
+   #2   0x00002a80  compute_layer+0x8      at neural_net.cpp:89    ← Called from layer computation
+     Arguments:
+       layer_id = 3
+
+   #3   0x00002aa0  run_inference+0x4      at neural_net.cpp:23    ← Called from main inference
+     Arguments:
+       batch_id = 42
+
+   #4   0x00002ac0  main+0x0               at aie_main.cpp:12      ← AIE tile entry point
+
+Analysis: AIE tile is executing normally in vector_add, not hung
+```
+
+### Host ARM CPU Debugging (`callstack host`)
+```bash
+# Debug the host process controlling AIE hardware
+aiedbg -d vek280 callstack host --work-dir Work/
+aiedbg -d vek280 callstack host --work-dir Work/ --pid 12345  # Specific process
+```
+
+**Expected Output Format:**
+```
+Host ARM CPU Callstack Analysis
+========================================
+
+Process Information:
+  PID: 12345
+  Name: aie_graph_app
+  Working Directory: /home/user/Work
+  Detection: CWD matches work directory (confidence: 3/3)
+
+Call Stack:
+=> #0   0x7fff8d2a4d90  XAie_GraphWait                at graph.c:234
+     Arguments:
+       GraphInst = 0x555555768080
+       TimeOut = 1000
+     Local variables:
+       Status = 0
+       ElapsedTime = 245
+
+   #1   0x555555556789  wait_for_graph_completion     at graph_manager.cpp:89
+     Arguments:
+       graph_id = 1
+       timeout_ms = 1000
+
+   #2   0x555555556234  run_inference_pipeline        at main.cpp:156
+
+   #3   0x555555555890  main                          at main.cpp:45
+
+Issue Analysis (1 issues detected):
+  1. [●●●] Host is STUCK in XAie_GraphWait() - waiting for AIE to finish
+     Action: Check AIE tile status and graph execution state
+```
+
+**Requirements:**
+- Compilation artifacts in `Work/aie/col_row/Release/col_row.txt` format
+- Works with both TCP (`-t baremetal://`) and XSDB (`-t xsdb://`) backends
+
+**Example Output:**
+```
+#0  vector_add (src1=0x2000, src2=0x3000, dst=0x4000, len=256) | vector_ops.cc:45
+    i = 128
+    temp_val = 0x42
+#1  process_batch (batch_id=5, data_ptr=0x2000) | processing.cc:128
+    processed = 127
+#2  main (argc=1, argv=0x1000) | 4_1.cc:28
+
+Stack depth: 3 frames
+```
+
+### Available Callstack Commands
+
+**`callstack` - AIE Tile Debugging**
+
+**List Debug Artifacts:**
+```bash
+aiedbg -d vek280 callstack tiles --work-dir Work/
+```
+
+**Enhanced AIE Callstack:**
+```bash
+# GDB-style callstack with function arguments and source correlation
+aiedbg -d vek280 callstack show 4 1 --work-dir Work/
+```
+
+**Host ARM CPU Debugging:**
+```bash
+# Debug the host process controlling AIE hardware
+aiedbg -d vek280 callstack host --work-dir Work/
+```
+
+**Use Cases:**
+- **Hung/stalled execution** - Identify stuck functions with PC and call stack
+- **Function arguments** - See parameters passed to current function
+- **Source correlation** - Map hardware state to source code lines
+- **Host debugging** - Analyze ARM CPU process state
+
 ## Real-Time Visualization (aieshow)
 
 ### Display Modes
@@ -253,6 +394,11 @@ aiedbg scan cores                   # Core status survey
 aiedbg scan dma                     # DMA status survey
 aiedbg reg read 0 3 0x32004         # Read register
 aieshow cores                       # Live core status grid
+
+# Call stack debugging
+aiedbg -d vek280 callstack show 4 1 --work-dir Work/      # Enhanced GDB-style callstack
+aiedbg -d vek280 callstack tiles --work-dir Work/         # List debug artifacts
+aiedbg -d vek280 callstack host --work-dir Work/          # Host ARM CPU debugging
 
 # VEK385 named registers
 aiedbg -d vek385 reg read 0 3 corestatus       # Named register access
