@@ -86,7 +86,7 @@ Direct JTAG access via hw_server. No debug server ELF needed.
 
 If setting up board manually, Instead of conn, hw_server must be set up like:
 ```bash
-hw_server -stcp:0.0.0.0:3121 &
+exec nohup hw_server -stcp:0.0.0.0:3121 &
 connect -url TCP:127.0.0.1:3121
 # Done automatically with aiedbg-deploy
 ```
