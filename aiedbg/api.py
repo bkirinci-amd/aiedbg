@@ -302,21 +302,36 @@ def test_ssh_access(host: str, *, timeout: float = 5.0) -> Tuple[bool, str]:
         if result.returncode == 0 and "ok" in result.stdout:
             return True, "SSH key auth works"
 
+        board_hint = ""
+        if any(farm in host for farm in (
+            "muscaria", "truffle", "galerina", "chanterelle", "bolete",
+            "morel", "gomphus", "crimini", "portobello",
+        )):
+            board_hint = (
+                f"\n\nNote: Farm hosts require a board reservation before SSH works.\n"
+                f"  Reserve first:  /proj/systest/bin/systest <board-name>\n"
+                f"  Example:        /proj/systest/bin/systest vek280-4"
+            )
+
         if has_key:
             steps = (
                 f"SSH key exists but auth failed for {host}. "
-                f"Push your public key to the host:\n"
-                f"  ssh-copy-id {host}\n"
-                f"Then verify with:\n"
+                f"Possible causes:\n"
+                f"  - Board not reserved (run: /proj/systest/bin/systest <board-name>)\n"
+                f"  - Public key not on host (run: ssh-copy-id {host})\n"
+                f"Verify with:\n"
                 f"  ssh {host} echo ok"
+                f"{board_hint}"
             )
         else:
             steps = (
                 f"SSH key auth not configured for {host}. "
                 f"Run these commands to set up:\n"
-                f"  1. Generate a key:  ssh-keygen -t rsa -f ~/.ssh/id_rsa\n"
-                f"  2. Push to host:    ssh-copy-id {host}\n"
-                f"  3. Verify:          ssh {host} echo ok"
+                f"  1. Reserve board:   /proj/systest/bin/systest <board-name>\n"
+                f"  2. Generate a key:  ssh-keygen -t rsa -f ~/.ssh/id_rsa\n"
+                f"  3. Push to host:    ssh-copy-id {host}\n"
+                f"  4. Verify:          ssh {host} echo ok"
+                f"{board_hint}"
             )
         return False, steps
     except subprocess.TimeoutExpired:

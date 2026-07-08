@@ -42,12 +42,15 @@ mcp = FastMCP(
 
 ## Board Setup & Connection
 To connect to a board, the debug server must be running. The workflow is:
-1. Call `discover_boards` to find available boards on the farm.
-2. Call `setup_debug(board="vek280-4")` or `deploy_board(board="vek280-4")`.
-   These tools do NOT execute the deploy — they validate SSH access and
-   return the exact shell command to run.
-3. Run the returned command via Bash so the user can see the output.
-4. After deploy completes, use `device_status` to verify the connection.
+1. Call `discover_boards` to find available boards (status "ok" = free).
+2. User must reserve the board first:
+     /proj/systest/bin/systest <board-name>   (e.g. systest vek280-4)
+   This is interactive and must be run by the user in a terminal.
+3. Call `setup_debug(board="vek280-4")` or `deploy_board(board="vek280-4")`.
+   These tools validate SSH access and return the exact shell command to run.
+   They do NOT execute the deploy themselves.
+4. Run the returned command via Bash so the user can see the output.
+5. After deploy completes, use `device_status` to verify the connection.
 
 If SSH keys are not configured, the tools return step-by-step instructions
 for the user to set up SSH key auth.
