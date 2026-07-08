@@ -2591,9 +2591,16 @@ def main():
 
     child.logfile_read = sys.stdout
 
-    # ── Step 3: check board state via TCL ─────────────────────────────
-    print(f"\n[Step 3] Checking board state via TCL script ({tcl_path})...")
-    child.sendline(f"source {tcl_path}")
+    # ── Step 3: check board state via inline TCL commands ──────────────
+    # Send TCL commands directly to XSDB instead of sourcing a file.
+    # This avoids NFS/home-directory path mismatches between the local
+    # machine and the farm host where XSDB runs.
+    print(f"\n[Step 3] Checking board state via TCL commands...")
+    child.sendline('puts "===CHECK_START==="')
+    child.sendline('conn')
+    child.sendline('after 3000')
+    child.sendline(f'set fp [open "{targets_file}" w]; puts $fp [targets]; close $fp')
+    child.sendline('puts "===TARGETS_END==="')
     idx = child.expect([r'===TARGETS_END===', pexpect.TIMEOUT], timeout=180)
     full_output = child.before or ''
 

@@ -266,6 +266,199 @@ class ScreenshotResult:
 
 
 # ---------------------------------------------------------------------------
+# Board reservation (persistent systest session)
+# ---------------------------------------------------------------------------
+
+
+import threading
+
+
+@dataclass
+class ReservationStatus:
+    active: bool
+    board: str
+    farm_host: Optional[str] = None
+    pid: Optional[int] = None
+    log: str = ""
+    error: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        d = {k: v for k, v in d.items() if v is not None}
+        d["active"] = self.active
+        return d
+
+
+class _BoardReservation:
+    """Holds a single systest reservation in a background pexpect process."""
+
+    def __init__(self) -> None:
+        self._proc: Any = None
+        self._board: str = ""
+        self._farm_host: Optional[str] = None
+        self._log_lines: List[str] = []
+        self._lock = threading.Lock()
+        self._ready = threading.Event()
+        self._error: Optional[str] = None
+
+    @property
+    def active(self) -> bool:
+        with self._lock:
+            return self._proc is not None and self._proc.isalive()
+
+    def reserve(self, board: str, *, timeout: float = 120.0) -> ReservationStatus:
+        """Start a systest reservation. Blocks until Systest# prompt or timeout."""
+        import pexpect as _pexpect
+
+        with self._lock:
+            if self._proc is not None and self._proc.isalive():
+                return ReservationStatus(
+                    active=True, board=self._board,
+                    farm_host=self._farm_host,
+                    pid=self._proc.pid,
+                    log="\n".join(self._log_lines[-20:]),
+                    error="Reservation already active. Release first.",
+                )
+            self._board = board
+            self._farm_host = None
+            self._log_lines = []
+            self._ready.clear()
+            self._error = None
+
+        cmd = f"/proj/systest/bin/systest {board}"
+        try:
+            proc = _pexpect.spawn(cmd, timeout=timeout, encoding="utf-8")
+        except Exception as e:
+            return ReservationStatus(
+                active=False, board=board,
+                error=f"Failed to start systest: {e}",
+            )
+
+        with self._lock:
+            self._proc = proc
+
+        EOF = _pexpect.EOF
+        TIMEOUT = _pexpect.TIMEOUT
+
+        def _reader() -> None:
+            """Background thread reading systest output until prompt or death."""
+            try:
+                while proc.isalive():
+                    try:
+                        idx = proc.expect(
+                            [r'Systest#', r'<<Starting on (\S+)>>', TIMEOUT, EOF],
+                            timeout=10,
+                        )
+                    except EOF:
+                        break
+                    except TIMEOUT:
+                        continue
+                    except Exception:
+                        break
+
+                    before = proc.before or ""
+                    with self._lock:
+                        for line in before.splitlines():
+                            line = line.strip()
+                            if line:
+                                self._log_lines.append(line)
+
+                    if idx == 0:
+                        with self._lock:
+                            self._log_lines.append("Systest#")
+                        self._ready.set()
+                    elif idx == 1:
+                        farm = proc.match.group(1) if proc.match else None  # type: ignore[union-attr]
+                        with self._lock:
+                            self._farm_host = farm
+                    elif idx == 3:
+                        break
+            except Exception as e:
+                with self._lock:
+                    self._error = str(e)
+
+        t = threading.Thread(target=_reader, daemon=True, name=f"systest-{board}")
+        t.start()
+
+        self._ready.wait(timeout=timeout)
+
+        with self._lock:
+            if self._error:
+                return ReservationStatus(
+                    active=False, board=board, error=self._error,
+                    log="\n".join(self._log_lines[-20:]),
+                )
+            return ReservationStatus(
+                active=proc.isalive(),
+                board=board,
+                farm_host=self._farm_host,
+                pid=proc.pid if proc.isalive() else None,
+                log="\n".join(self._log_lines[-20:]),
+            )
+
+    def status(self) -> ReservationStatus:
+        with self._lock:
+            return ReservationStatus(
+                active=self._proc is not None and self._proc.isalive(),
+                board=self._board,
+                farm_host=self._farm_host,
+                pid=self._proc.pid if self._proc and self._proc.isalive() else None,
+                log="\n".join(self._log_lines[-20:]),
+            )
+
+    def release(self) -> ReservationStatus:
+        """Send 'exit' to systest and tear down the process."""
+        import pexpect as _pexpect
+
+        with self._lock:
+            proc = self._proc
+            board = self._board
+
+        if proc is None or not proc.isalive():
+            return ReservationStatus(active=False, board=board, log="No active reservation")
+
+        try:
+            proc.sendline("exit")
+            proc.expect([_pexpect.EOF, _pexpect.TIMEOUT], timeout=15)
+        except Exception:
+            pass
+        finally:
+            if proc.isalive():
+                proc.terminate(force=True)
+
+        with self._lock:
+            self._proc = None
+            self._log_lines.append("--- reservation released ---")
+            return ReservationStatus(
+                active=False, board=board,
+                farm_host=self._farm_host,
+                log="\n".join(self._log_lines[-20:]),
+            )
+
+
+_reservation = _BoardReservation()
+
+
+def reserve_board(*, board: str, timeout: float = 120.0) -> ReservationStatus:
+    """Reserve a board via systest. Keeps the reservation alive in the background.
+
+    The reservation persists until ``release_board()`` is called or the
+    MCP server exits. Only one board can be reserved at a time.
+    """
+    return _reservation.reserve(board, timeout=timeout)
+
+
+def reservation_status() -> ReservationStatus:
+    """Check the current board reservation status."""
+    return _reservation.status()
+
+
+def release_board() -> ReservationStatus:
+    """Release the current board reservation (sends 'exit' to systest)."""
+    return _reservation.release()
+
+
+# ---------------------------------------------------------------------------
 # Connection resolution (extracted from __main__.py)
 # ---------------------------------------------------------------------------
 
@@ -1481,4 +1674,5 @@ __all__ = [
     "callstack_show", "callstack_host", "callstack_tiles",
     "callstack_layers", "callstack_stream",
     "discover_boards", "deploy_board", "setup_debug",
+    "ReservationStatus", "reserve_board", "reservation_status", "release_board",
 ]

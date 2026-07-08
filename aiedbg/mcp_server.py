@@ -505,6 +505,56 @@ def setup_debug(
     return _safe_call(api.setup_debug, board=board, host=host)
 
 
+# ---------------------------------------------------------------------------
+# Board reservation (persistent systest session)
+# ---------------------------------------------------------------------------
+
+
+@mcp.tool()
+def reserve_board(
+    board: str,
+    timeout: float = 120.0,
+) -> Dict[str, Any]:
+    """Reserve an AIE board via systest. Keeps the reservation alive in background.
+
+    Runs ``/proj/systest/bin/systest <board>`` as a persistent background
+    process. The reservation stays active until ``release_board`` is called
+    or the MCP server exits.
+
+    Only one board can be reserved at a time. Call ``reservation_status``
+    to check if a reservation is already active.
+
+    Typical workflow:
+    1. ``discover_boards()`` → find a board with status "ok"
+    2. ``reserve_board("vek280-4")`` → waits for Systest# prompt
+    3. ``deploy_board("vek280-4")`` → pre-check SSH + get deploy command
+    4. Run deploy command via Bash
+    5. Debug with scan_cores, reg_read, etc.
+    6. ``release_board()`` → sends 'exit' to systest, powers off board
+    """
+    return _safe_call(api.reserve_board, board=board, timeout=timeout)
+
+
+@mcp.tool()
+def reservation_status() -> Dict[str, Any]:
+    """Check the current board reservation status.
+
+    Returns whether a reservation is active, which board, the farm host,
+    the systest process PID, and recent log output.
+    """
+    return _safe_call(api.reservation_status)
+
+
+@mcp.tool()
+def release_board() -> Dict[str, Any]:
+    """Release the current board reservation.
+
+    Sends 'exit' to the systest process, which powers off the board
+    and releases the reservation. The process is then terminated.
+    """
+    return _safe_call(api.release_board)
+
+
 # NOTE: deploy_board and setup_debug do NOT execute the deploy themselves.
 # They validate SSH access and board availability, then return the exact
 # command to run.  The AI agent should execute the returned command via
