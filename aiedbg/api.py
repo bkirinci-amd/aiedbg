@@ -1141,14 +1141,12 @@ def deploy_board(
     customer_elf: Optional[str] = None,
     com0_seconds: float = 20.0,
 ) -> DeployResult:
-    """Deploy debug server to a board (or setup proxy via host).
+    """Pre-check and prepare a deploy command for an AIE board.
 
-    Either ``board`` (e.g. "vek280-4") or ``host`` (SSH farm host) is required.
-    If ``boot_bin`` and ``customer_elf`` are provided, deploys the customer
-    application first, then attaches the debug server.
-
-    Requires SSH key-based auth to the farm host. If not configured,
-    returns an error with setup instructions.
+    Validates SSH access and board availability, then returns the
+    exact command to run. Does NOT execute the deploy itself — the
+    caller should run the command via a shell where the user can
+    see the output and approve the operation.
     """
     if not board and not host:
         raise AiedbgError("One of board= or host= is required for deploy")
@@ -1170,44 +1168,27 @@ def deploy_board(
             message=ssh_msg, output="",
         )
 
-    cmd = ["aiedbg-deploy"]
+    cmd_parts = ["aiedbg-deploy"]
     if host:
-        cmd.extend(["--host", host])
+        cmd_parts.extend(["--host", host])
     else:
-        cmd.extend(["--board", board])  # type: ignore[arg-type]
-
+        cmd_parts.extend(["--board", board])  # type: ignore[arg-type]
     if boot_bin:
-        cmd.extend(["--boot-bin", boot_bin])
+        cmd_parts.extend(["--boot-bin", boot_bin])
     if customer_elf:
-        cmd.extend(["--customer-elf", customer_elf])
-    cmd.extend(["--com0-seconds", str(com0_seconds)])
+        cmd_parts.extend(["--customer-elf", customer_elf])
+    cmd_parts.extend(["--com0-seconds", str(com0_seconds)])
 
-    try:
-        result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=300,
-        )
-        return DeployResult(
-            success=(result.returncode == 0),
-            board=board or "",
-            farm_host=farm_host,
-            message="Deploy completed" if result.returncode == 0 else f"Deploy failed (exit {result.returncode})",
-            output=result.stdout + result.stderr,
-        )
-    except subprocess.TimeoutExpired:
-        return DeployResult(
-            success=False, board=board or "", farm_host=farm_host,
-            message="Deploy timed out after 300s", output="",
-        )
-    except FileNotFoundError:
-        return DeployResult(
-            success=False, board=board or "", farm_host=farm_host,
-            message="aiedbg-deploy not found in PATH", output="",
-        )
-    except Exception as e:
-        return DeployResult(
-            success=False, board=board or "", farm_host=farm_host,
-            message=str(e), output="",
-        )
+    return DeployResult(
+        success=True,
+        board=board or "",
+        farm_host=farm_host,
+        message=(
+            f"Pre-checks passed. SSH to {farm_host} works. "
+            f"Run this command to deploy:\n  {' '.join(cmd_parts)}"
+        ),
+        output=" ".join(cmd_parts),
+    )
 
 
 def setup_debug(
@@ -1215,13 +1196,12 @@ def setup_debug(
     board: Optional[str] = None,
     host: Optional[str] = None,
 ) -> DeployResult:
-    """Run full debug setup: proxy + debug server deployment.
+    """Pre-check and prepare a setup command for an AIE board.
 
-    This is equivalent to running ``aiedbg-setup --board <board>``.
-    Sets up COM0 monitoring, TCP proxy, and deploys the debug server.
-
-    Requires SSH key-based auth to the farm host. If not configured,
-    returns an error with setup instructions.
+    Validates SSH access and board availability, then returns the
+    exact command to run. Does NOT execute the setup itself — the
+    caller should run the command via a shell where the user can
+    see the output and approve the operation.
     """
     if not board and not host:
         raise AiedbgError("One of board= or host= is required for setup")
@@ -1243,33 +1223,22 @@ def setup_debug(
             message=ssh_msg, output="",
         )
 
-    cmd = ["aiedbg-setup"]
+    cmd_parts = ["aiedbg-setup"]
     if host:
-        cmd.extend(["--host", host])
+        cmd_parts.extend(["--host", host])
     else:
-        cmd.extend(["--board", board])  # type: ignore[arg-type]
+        cmd_parts.extend(["--board", board])  # type: ignore[arg-type]
 
-    try:
-        result = subprocess.run(
-            cmd, capture_output=True, text=True, timeout=600,
-        )
-        return DeployResult(
-            success=(result.returncode == 0),
-            board=board or "",
-            farm_host=farm_host,
-            message="Setup completed" if result.returncode == 0 else f"Setup failed (exit {result.returncode})",
-            output=result.stderr + result.stdout,
-        )
-    except subprocess.TimeoutExpired:
-        return DeployResult(
-            success=False, board=board or "", farm_host=farm_host,
-            message="Setup timed out after 600s", output="",
-        )
-    except Exception as e:
-        return DeployResult(
-            success=False, board=board or "", farm_host=farm_host,
-            message=str(e), output="",
-        )
+    return DeployResult(
+        success=True,
+        board=board or "",
+        farm_host=farm_host,
+        message=(
+            f"Pre-checks passed. SSH to {farm_host} works. "
+            f"Run this command to deploy:\n  {' '.join(cmd_parts)}"
+        ),
+        output=" ".join(cmd_parts),
+    )
 
 
 # ---------------------------------------------------------------------------

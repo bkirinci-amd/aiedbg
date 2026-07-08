@@ -40,7 +40,18 @@ mcp = FastMCP(
 7. Use `mem_read` to inspect tile memory contents.
 8. Use callstack tools (require --work-dir with debug artifacts) for deep debugging.
 
-## Connection
+## Board Setup & Connection
+To connect to a board, the debug server must be running. The workflow is:
+1. Call `discover_boards` to find available boards on the farm.
+2. Call `setup_debug(board="vek280-4")` or `deploy_board(board="vek280-4")`.
+   These tools do NOT execute the deploy — they validate SSH access and
+   return the exact shell command to run.
+3. Run the returned command via Bash so the user can see the output.
+4. After deploy completes, use `device_status` to verify the connection.
+
+If SSH keys are not configured, the tools return step-by-step instructions
+for the user to set up SSH key auth.
+
 Most tools accept `target`, `host`, and `port` parameters. You can also set environment
 variables: `AIEDBG_PROXY_HOST`, `AIEDBG_PROXY_PORT`, or `AIEDBG_TARGET`.
 If none are set, the server auto-discovers boards via cluster-ping.
@@ -489,6 +500,12 @@ def setup_debug(
     This operation may take several minutes.
     """
     return _safe_call(api.setup_debug, board=board, host=host)
+
+
+# NOTE: deploy_board and setup_debug do NOT execute the deploy themselves.
+# They validate SSH access and board availability, then return the exact
+# command to run.  The AI agent should execute the returned command via
+# Bash so the user can see the output and Ctrl-C if needed.
 
 
 # ---------------------------------------------------------------------------
