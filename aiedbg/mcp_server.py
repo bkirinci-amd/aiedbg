@@ -420,6 +420,78 @@ def callstack_stream(
 
 
 # ---------------------------------------------------------------------------
+# Board discovery and deployment
+# ---------------------------------------------------------------------------
+
+
+@mcp.tool()
+def discover_boards(
+    device_type: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Discover available AIE boards on the farm.
+
+    Scans all device types (or a specific one) via cluster-ping and reports
+    which boards exist, their farm hosts, statuses, and whether the proxy
+    port (15555) is reachable for debugging.
+
+    No connection parameters needed — this queries the farm infrastructure.
+    Use the results to identify a board for deploy_board or setup_debug.
+    """
+    return _safe_call(api.discover_boards, device_type=device_type)
+
+
+@mcp.tool()
+def deploy_board(
+    board: Optional[str] = None,
+    host: Optional[str] = None,
+    boot_bin: Optional[str] = None,
+    customer_elf: Optional[str] = None,
+    com0_seconds: float = 20.0,
+) -> Dict[str, Any]:
+    """Deploy debug server to an AIE board.
+
+    Either ``board`` (e.g. "vek280-4") or ``host`` (SSH farm host) is required.
+    Optionally provide ``boot_bin`` and ``customer_elf`` to deploy a customer
+    application before attaching the debug server.
+
+    After successful deployment, the board's debug server will be accessible
+    via the proxy at farm_host:15555. Use device_status to verify.
+
+    This operation may take several minutes. The deployment process:
+    1. Resolves the farm host for the board
+    2. Deploys BOOT.BIN + ELF to the board via JTAG
+    3. Starts the debug server
+    4. Returns connection details
+    """
+    return _safe_call(
+        api.deploy_board, board=board, host=host,
+        boot_bin=boot_bin, customer_elf=customer_elf,
+        com0_seconds=com0_seconds,
+    )
+
+
+@mcp.tool()
+def setup_debug(
+    board: Optional[str] = None,
+    host: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Full debug setup: proxy + debug server deployment.
+
+    Equivalent to running ``aiedbg-setup --board <board>``. Performs:
+    1. Resolves farm host via cluster-ping
+    2. Sets up COM0 console monitoring
+    3. Builds and starts TCP proxy on farm host (port 15555)
+    4. Deploys debug server to the board
+
+    After success, the board is ready for all aiedbg debugging tools.
+    Use device_status to verify the connection is live.
+
+    This operation may take several minutes.
+    """
+    return _safe_call(api.setup_debug, board=board, host=host)
+
+
+# ---------------------------------------------------------------------------
 # Screenshot
 # ---------------------------------------------------------------------------
 

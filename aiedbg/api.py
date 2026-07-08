@@ -977,6 +977,214 @@ def capture_grid_screenshot(
 
 
 # ---------------------------------------------------------------------------
+# Board discovery and deployment
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class BoardInfo:
+    board_name: str
+    farm_host: str
+    status: str
+    device_type: str
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class DiscoveryResult:
+    boards: List[BoardInfo]
+    proxy_reachable: List[Dict[str, Any]]
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "command": "discover boards",
+            "boards": [b.to_dict() for b in self.boards],
+            "proxy_reachable": self.proxy_reachable,
+        }
+
+
+def discover_boards(
+    *,
+    device_type: Optional[str] = None,
+) -> DiscoveryResult:
+    """Discover available boards on the farm via cluster-ping.
+
+    Scans all device types (or a specific one) and reports which boards
+    exist, their farm hosts, and whether the proxy port is reachable.
+    """
+    types_to_scan = [device_type] if device_type else list(DEVICE_CONFIGS.keys())
+    all_boards: List[BoardInfo] = []
+    reachable: List[Dict[str, Any]] = []
+
+    for dt in types_to_scan:
+        try:
+            result = subprocess.run(
+                ["/proj/systest/bin/cluster-ping", dt],
+                capture_output=True, text=True, timeout=15,
+            )
+            if result.returncode != 0:
+                continue
+            for line in result.stdout.splitlines():
+                line = line.strip()
+                if not line or "hostname" in line or dt not in line:
+                    continue
+                parts = line.split()
+                if len(parts) >= 3:
+                    board_name = parts[0]
+                    farm_host = parts[1]
+                    status_info = " ".join(parts[2:])
+                    all_boards.append(BoardInfo(
+                        board_name=board_name,
+                        farm_host=farm_host,
+                        status=status_info,
+                        device_type=dt,
+                    ))
+        except (subprocess.TimeoutExpired, FileNotFoundError, Exception):
+            continue
+
+    for board in all_boards:
+        if test_proxy_connection(board.farm_host, 15555, timeout=2.0):
+            reachable.append({
+                "board": board.board_name,
+                "farm_host": board.farm_host,
+                "port": 15555,
+                "device_type": board.device_type,
+            })
+
+    return DiscoveryResult(boards=all_boards, proxy_reachable=reachable)
+
+
+@dataclass(frozen=True)
+class DeployResult:
+    success: bool
+    board: str
+    farm_host: Optional[str]
+    message: str
+    output: str
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+def deploy_board(
+    *,
+    board: Optional[str] = None,
+    host: Optional[str] = None,
+    boot_bin: Optional[str] = None,
+    customer_elf: Optional[str] = None,
+    com0_seconds: float = 20.0,
+) -> DeployResult:
+    """Deploy debug server to a board (or setup proxy via host).
+
+    Either ``board`` (e.g. "vek280-4") or ``host`` (SSH farm host) is required.
+    If ``boot_bin`` and ``customer_elf`` are provided, deploys the customer
+    application first, then attaches the debug server.
+    """
+    if not board and not host:
+        raise AiedbgError("One of board= or host= is required for deploy")
+
+    cmd = ["aiedbg-deploy"]
+    if host:
+        cmd.extend(["--host", host])
+    else:
+        cmd.extend(["--board", board])  # type: ignore[arg-type]
+
+    if boot_bin:
+        cmd.extend(["--boot-bin", boot_bin])
+    if customer_elf:
+        cmd.extend(["--customer-elf", customer_elf])
+    cmd.extend(["--com0-seconds", str(com0_seconds)])
+
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=300,
+        )
+        farm_host = host
+        if not farm_host and board:
+            dt = board.split("-")[0] if "-" in board else board
+            try:
+                cp = subprocess.run(
+                    ["/proj/systest/bin/cluster-ping", dt],
+                    capture_output=True, text=True, timeout=10,
+                )
+                for line in cp.stdout.splitlines():
+                    if board in line:
+                        parts = line.split()
+                        if len(parts) >= 2:
+                            farm_host = parts[1]
+                            break
+            except Exception:
+                pass
+
+        return DeployResult(
+            success=(result.returncode == 0),
+            board=board or "",
+            farm_host=farm_host,
+            message="Deploy completed" if result.returncode == 0 else f"Deploy failed (exit {result.returncode})",
+            output=result.stdout + result.stderr,
+        )
+    except subprocess.TimeoutExpired:
+        return DeployResult(
+            success=False, board=board or "", farm_host=host,
+            message="Deploy timed out after 300s", output="",
+        )
+    except FileNotFoundError:
+        return DeployResult(
+            success=False, board=board or "", farm_host=host,
+            message="aiedbg-deploy not found in PATH", output="",
+        )
+    except Exception as e:
+        return DeployResult(
+            success=False, board=board or "", farm_host=host,
+            message=str(e), output="",
+        )
+
+
+def setup_debug(
+    *,
+    board: Optional[str] = None,
+    host: Optional[str] = None,
+) -> DeployResult:
+    """Run full debug setup: proxy + debug server deployment.
+
+    This is equivalent to running ``aiedbg-setup --board <board>``.
+    Sets up COM0 monitoring, TCP proxy, and deploys the debug server.
+    """
+    if not board and not host:
+        raise AiedbgError("One of board= or host= is required for setup")
+
+    cmd = ["aiedbg-setup"]
+    if host:
+        cmd.extend(["--host", host])
+    else:
+        cmd.extend(["--board", board])  # type: ignore[arg-type]
+
+    try:
+        result = subprocess.run(
+            cmd, capture_output=True, text=True, timeout=600,
+        )
+        return DeployResult(
+            success=(result.returncode == 0),
+            board=board or "",
+            farm_host=host,
+            message="Setup completed" if result.returncode == 0 else f"Setup failed (exit {result.returncode})",
+            output=result.stderr + result.stdout,
+        )
+    except subprocess.TimeoutExpired:
+        return DeployResult(
+            success=False, board=board or "", farm_host=host,
+            message="Setup timed out after 600s", output="",
+        )
+    except Exception as e:
+        return DeployResult(
+            success=False, board=board or "", farm_host=host,
+            message=str(e), output="",
+        )
+
+
+# ---------------------------------------------------------------------------
 # MMIO register access
 # ---------------------------------------------------------------------------
 
@@ -1188,6 +1396,7 @@ __all__ = [
     "DmaScanResult", "RegisterReadResult", "RegisterWriteResult",
     "MemoryReadResult", "DeviceStatus", "RegisterLookupMatch",
     "RegisterLookupResult", "ScreenshotResult", "CallstackResult",
+    "BoardInfo", "DiscoveryResult", "DeployResult",
     # Connection
     "ConnectionManager",
     # Resolution helpers
@@ -1199,4 +1408,5 @@ __all__ = [
     "mem_read", "device_status", "reg_lookup", "capture_grid_screenshot",
     "callstack_show", "callstack_host", "callstack_tiles",
     "callstack_layers", "callstack_stream",
+    "discover_boards", "deploy_board", "setup_debug",
 ]
