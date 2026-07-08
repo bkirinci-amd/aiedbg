@@ -1,0 +1,995 @@
+"""Public Python API for aiedbg — typed, exception-safe, MCP-ready.
+
+This module is the **stable programmatic interface** for aiedbg. It owns:
+
+* the exception hierarchy (``AiedbgError`` and subtypes),
+* typed dataclass return values with ``to_dict()`` for JSON serialisation,
+* ``ConnectionManager`` wrapping both the baremetal TCP and XSDB backends,
+* every public operation as a keyword-only Python function.
+
+The MCP server in ``aiedbg.mcp_server`` is a thin shim around this module.
+The CLI in ``aiedbg.__main__`` may gradually adopt these functions.
+
+Design contract:
+
+* **Functions raise on failure** — they never return error strings.
+  ``device_status()`` is the sole exception: it returns ``alive=False``
+  instead of raising when the device is unreachable.
+* **Return values are dataclasses** with ``to_dict()`` for cheap JSON output.
+* **Optional deps** (pyte, Pillow) are lazy-imported inside functions that
+  need them.  ``import aiedbg.api`` never requires them.
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+import subprocess
+import time
+from dataclasses import asdict, dataclass
+from typing import Any, Dict, List, Optional, Tuple
+
+from aiedbg import baremetal
+from aiedbg.core_status import (
+    CORE_STATUS_OFFSET,
+    flags_from_core_status,
+    summarize_core_status,
+)
+from aiedbg.device_config import DEVICE_CONFIGS, get_core_status_offset
+from aiedbg.tile_map import enumerate_tiles
+
+# ---------------------------------------------------------------------------
+# Exceptions
+# ---------------------------------------------------------------------------
+
+
+class AiedbgError(Exception):
+    """Base exception for every aiedbg API failure."""
+
+
+class ConnectionFailedError(AiedbgError):
+    """Could not establish or maintain a connection to the target."""
+
+
+class DeviceNotFoundError(AiedbgError):
+    """No board/device could be resolved via auto-discovery or explicit target."""
+
+
+class RegisterNotFoundError(AiedbgError):
+    """Named register lookup produced no match."""
+
+
+class ProtocolError(AiedbgError):
+    """Backend returned malformed or error data."""
+
+
+class TimeoutError(AiedbgError):  # noqa: A001 — intentional shadow
+    """Operation exceeded its timeout."""
+
+
+# ---------------------------------------------------------------------------
+# Dataclasses
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class TileEntry:
+    col: int
+    row: int
+    kind: str
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class TileListResult:
+    num_rows: int
+    num_cols: int
+    backend_id: str
+    backend: str
+    tiles: List[TileEntry]
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "command": "tile list",
+            "backend": self.backend,
+            "device": {
+                "num_rows": self.num_rows,
+                "num_cols": self.num_cols,
+                "backend_id": self.backend_id,
+            },
+            "tiles": [t.to_dict() for t in self.tiles],
+        }
+
+
+@dataclass(frozen=True)
+class CoreEntry:
+    col: int
+    row: int
+    state: str
+    core_status_reg: int
+    flags: Optional[List[str]] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        d: Dict[str, Any] = {
+            "col": self.col,
+            "row": self.row,
+            "state": self.state,
+            "core_status_reg": self.core_status_reg,
+        }
+        if self.flags is not None:
+            d["flags"] = self.flags
+        return d
+
+
+@dataclass(frozen=True)
+class ScanCoresResult:
+    cores: List[CoreEntry]
+    core_status_offset: int
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "command": "scan cores",
+            "core_status_offset": self.core_status_offset,
+            "cores": [c.to_dict() for c in self.cores],
+        }
+
+
+@dataclass(frozen=True)
+class DmaScanResult:
+    device: str
+    tiles: List[Dict[str, Any]]
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "command": "scan dma",
+            "device": self.device,
+            "tiles": self.tiles,
+        }
+
+
+@dataclass(frozen=True)
+class RegisterReadResult:
+    col: int
+    row: int
+    addr: int
+    value: int
+    value_hex: str
+    register_name: Optional[str] = None
+    event_decode: Optional[Dict[str, Any]] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        d: Dict[str, Any] = {
+            "command": "reg read",
+            "col": self.col,
+            "row": self.row,
+            "addr": self.addr,
+            "value": self.value,
+            "value_hex": self.value_hex,
+        }
+        if self.register_name is not None:
+            d["register_name"] = self.register_name
+        if self.event_decode is not None:
+            d["event_decode"] = self.event_decode
+        return d
+
+
+@dataclass(frozen=True)
+class RegisterWriteResult:
+    col: int
+    row: int
+    addr: int
+    written: int
+    readback: int
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class MemoryReadResult:
+    col: int
+    row: int
+    addr: int
+    words: List[int]
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "command": "mem read",
+            "col": self.col,
+            "row": self.row,
+            "addr": self.addr,
+            "num_words": len(self.words),
+            "words": self.words,
+            "hex": [f"0x{w:08X}" for w in self.words],
+        }
+
+
+@dataclass(frozen=True)
+class DeviceStatus:
+    alive: bool
+    backend: str
+    host: str
+    port: int
+    num_rows: Optional[int] = None
+    num_cols: Optional[int] = None
+    backend_id: Optional[str] = None
+    latency_ms: Optional[float] = None
+    error: Optional[str] = None
+
+    def to_dict(self) -> Dict[str, Any]:
+        d = asdict(self)
+        d = {k: v for k, v in d.items() if v is not None}
+        d["alive"] = self.alive
+        return d
+
+
+@dataclass(frozen=True)
+class RegisterLookupMatch:
+    module: str
+    register: str
+    offset: str
+    score: int
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class RegisterLookupResult:
+    device: str
+    scope: str
+    query: str
+    best: RegisterLookupMatch
+    matches: List[RegisterLookupMatch]
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "command": "reg lookup",
+            "device": self.device,
+            "scope": self.scope,
+            "query": self.query,
+            "best": self.best.to_dict(),
+            "matches": [m.to_dict() for m in self.matches],
+        }
+
+
+@dataclass(frozen=True)
+class ScreenshotResult:
+    path: str
+    width: int
+    height: int
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+
+# ---------------------------------------------------------------------------
+# Connection resolution (extracted from __main__.py)
+# ---------------------------------------------------------------------------
+
+
+def test_proxy_connection(host: str, port: int, *, timeout: float = 2.0) -> bool:
+    """Test if a proxy port is responding on a farm host."""
+    try:
+        sock = socket.create_connection((host, port), timeout=timeout)
+        sock.close()
+        return True
+    except (socket.error, OSError):
+        return False
+
+
+def auto_discover_board(*, silent: bool = False) -> Optional[Tuple[str, str, int]]:
+    """Auto-discover an active board and farm host using cluster-ping.
+
+    Returns:
+        ``(device_type, farm_host, port)`` or ``None`` if no board found.
+    """
+    for device_type in DEVICE_CONFIGS:
+        try:
+            result = subprocess.run(
+                ["/proj/systest/bin/cluster-ping", device_type],
+                capture_output=True, text=True, timeout=10,
+            )
+            if result.returncode != 0:
+                continue
+
+            current_user = os.getenv("USER", "unknown")
+            user_boards: List[Tuple[str, str]] = []
+            recent_boards: List[Tuple[str, str]] = []
+            available_boards: List[Tuple[str, str]] = []
+
+            for line in result.stdout.splitlines():
+                line = line.strip()
+                if not line or "hostname" in line or device_type not in line:
+                    continue
+                parts = line.split()
+                if len(parts) < 3:
+                    continue
+                board_name, farm_host = parts[0], parts[1]
+                status_info = " ".join(parts[2:])
+
+                if current_user in status_info:
+                    user_boards.append((board_name, farm_host))
+                elif "muscaria18" in farm_host and "ok" in status_info:
+                    recent_boards.append((board_name, farm_host))
+                elif "ok" in status_info:
+                    available_boards.append((board_name, farm_host))
+
+            for board_name, farm_host in user_boards + recent_boards + available_boards:
+                if test_proxy_connection(farm_host, 15555):
+                    if not silent:
+                        print(f"Auto-discovered active board: {board_name} on {farm_host}:15555")
+                    return device_type, farm_host, 15555
+
+        except (subprocess.TimeoutExpired, FileNotFoundError, Exception):
+            continue
+
+    return None
+
+
+def parse_xsdb_target(target: str) -> Tuple[str, int]:
+    """Parse ``xsdb://host`` or ``xsdb://host:port``."""
+    prefix = "xsdb://"
+    if not target.lower().startswith(prefix):
+        raise ValueError(f"expected target starting with {prefix!r}, got {target!r}")
+    rest = target[len(prefix):]
+    if not rest:
+        raise ValueError("empty host in xsdb target URL")
+    if ":" in rest:
+        host, port_s = rest.rsplit(":", 1)
+        return host.strip(), int(port_s.strip())
+    return rest.strip(), 3121
+
+
+def resolve_endpoint(
+    *,
+    target: Optional[str] = None,
+    host: Optional[str] = None,
+    port: int = 5555,
+) -> Tuple[str, str, int]:
+    """Resolve connection target. Returns ``(scheme, host, port)``.
+
+    Resolution order:
+        1. Explicit ``target`` (or ``AIEDBG_TARGET`` env var)
+        2. Explicit ``host``/``port``
+        3. ``AIEDBG_PROXY_HOST``/``AIEDBG_PROXY_PORT`` env vars
+        4. Auto-discovery via cluster-ping
+
+    Raises ``DeviceNotFoundError`` if nothing resolves.
+    """
+    target = target or os.environ.get("AIEDBG_TARGET")
+    if target:
+        target = target.strip()
+        if target.lower().startswith("xsdb://"):
+            h, p = parse_xsdb_target(target)
+            return "xsdb", h, p
+        h, p = baremetal.parse_baremetal_target(target)
+        return "baremetal", h, p
+
+    if host:
+        return "baremetal", host, port
+
+    proxy_host = os.environ.get("AIEDBG_PROXY_HOST")
+    if proxy_host:
+        p = int(os.environ.get("AIEDBG_PROXY_PORT", "15555"))
+        return "baremetal", proxy_host, p
+
+    discovered = auto_discover_board(silent=True)
+    if discovered:
+        _, farm_host, proxy_port = discovered
+        return "baremetal", farm_host, proxy_port
+
+    raise DeviceNotFoundError(
+        "No target found. Use target=, set AIEDBG_TARGET, "
+        "set AIEDBG_PROXY_HOST, or run aiedbg-setup."
+    )
+
+
+def resolve_register_address(
+    col: int,
+    row: int,
+    addr_or_name: str,
+    device_type: Optional[str],
+) -> Tuple[int, Optional[str]]:
+    """Resolve a register address from numeric value or name.
+
+    Returns ``(resolved_address, event_decode_module_type)``.
+    ``event_decode_module_type`` is ``None`` for numeric addresses.
+    """
+    try:
+        return int(addr_or_name, 0), None
+    except ValueError:
+        pass
+
+    if not device_type:
+        raise RegisterNotFoundError(
+            "Device type required for named register lookup (use device_type=)"
+        )
+    cfg = DEVICE_CONFIGS.get(device_type)
+    if cfg is None or cfg.get("reg_dir") is None:
+        raise RegisterNotFoundError(
+            f"Device {device_type!r} has no register definitions; "
+            f"use a device with reg_dir (e.g. vek385, pal)"
+        )
+
+    from aiedbg.regaddr import faddr
+
+    try:
+        result = faddr(device_type, col, row, addr_or_name)
+    except Exception as e:
+        raise RegisterNotFoundError(f"Named register lookup failed: {e}") from e
+
+    if result is None:
+        raise RegisterNotFoundError(
+            f"No register matches for {addr_or_name!r} in tile ({col},{row})"
+        )
+
+    module_name = result["module"].lower()
+    if "memory" in module_name:
+        event_decode_type = "coremem"
+    elif "core" in module_name:
+        event_decode_type = "core"
+    elif "shim" in module_name:
+        event_decode_type = "shim"
+    else:
+        event_decode_type = None
+
+    return int(result["offset"], 16), event_decode_type
+
+
+# ---------------------------------------------------------------------------
+# ConnectionManager
+# ---------------------------------------------------------------------------
+
+
+class ConnectionManager:
+    """Unified interface over baremetal TCP and XSDB backends.
+
+    Resolves the target once at construction and dispatches all operations
+    to the appropriate backend.  Use as a context manager::
+
+        with ConnectionManager(target="baremetal://10.10.70.10") as conn:
+            info = conn.get_device_info()
+    """
+
+    def __init__(
+        self,
+        *,
+        target: Optional[str] = None,
+        host: Optional[str] = None,
+        port: int = 5555,
+        device_type: Optional[str] = None,
+    ) -> None:
+        self.scheme, self.host, self.port = resolve_endpoint(
+            target=target, host=host, port=port,
+        )
+        self.device_type = device_type
+        self._xsdb_be: Any = None
+
+    def _xsdb(self) -> Any:
+        if self._xsdb_be is None:
+            from aiedbg.xsdb_backend import XsdbBackend
+            self._xsdb_be = XsdbBackend(
+                self.host, self.port,
+                device_type=self.device_type or "vek280",
+            )
+        return self._xsdb_be
+
+    def _wrap_errors(self, fn, *args, **kwargs):
+        """Call *fn* and translate backend exceptions into API exceptions."""
+        try:
+            return fn(*args, **kwargs)
+        except baremetal.ProtocolError as e:
+            raise ProtocolError(str(e)) from e
+        except socket.timeout as e:
+            raise TimeoutError(str(e)) from e
+        except (socket.error, ConnectionError, OSError) as e:
+            raise ConnectionFailedError(str(e)) from e
+        except Exception as e:
+            from aiedbg.xsdb_backend import XsdbError
+            if isinstance(e, XsdbError):
+                raise ProtocolError(str(e)) from e
+            raise
+
+    def get_device_info(self) -> baremetal.DeviceInfo:
+        if self.scheme == "xsdb":
+            return self._wrap_errors(self._xsdb().get_device_info)
+
+        if self.device_type and self.device_type in DEVICE_CONFIGS:
+            cfg = DEVICE_CONFIGS[self.device_type]
+            raw_info = self._wrap_errors(
+                baremetal.get_device_info, self.host, self.port,
+            )
+            return baremetal.DeviceInfo(
+                num_rows=cfg["rows"],
+                num_cols=cfg["cols"],
+                backend_id=raw_info.backend_id,
+            )
+        return self._wrap_errors(baremetal.get_device_info, self.host, self.port)
+
+    def read_reg(self, col: int, row: int, addr: int, *, timeout: float = 10.0) -> int:
+        if self.scheme == "xsdb":
+            return self._wrap_errors(self._xsdb().read_reg, col, row, addr)
+        return self._wrap_errors(
+            baremetal.read_reg, self.host, self.port, col, row, addr, timeout=timeout,
+        )
+
+    def write_reg(
+        self, col: int, row: int, addr: int, value: int, *, timeout: float = 10.0,
+    ) -> int:
+        if self.scheme == "xsdb":
+            return self._wrap_errors(self._xsdb().write_reg, col, row, addr, value)
+        return self._wrap_errors(
+            baremetal.write_reg, self.host, self.port, col, row, addr, value,
+            timeout=timeout,
+        )
+
+    def read_mem(
+        self, col: int, row: int, addr: int, nwords: int, *, timeout: float = 30.0,
+    ) -> List[int]:
+        if self.scheme == "xsdb":
+            return self._wrap_errors(self._xsdb().read_mem, col, row, addr, nwords)
+        return self._wrap_errors(
+            baremetal.read_mem, self.host, self.port, col, row, addr, nwords,
+            timeout=timeout,
+        )
+
+    def read_regs_sequence(
+        self, reqs: List[Tuple[int, int, int]], *, timeout: float = 120.0,
+    ) -> List[int]:
+        if self.scheme == "xsdb":
+            return self._wrap_errors(self._xsdb().read_regs_sequence, reqs)
+        return self._wrap_errors(
+            baremetal.read_regs_sequence, self.host, self.port, reqs, timeout=timeout,
+        )
+
+    def close(self) -> None:
+        if self._xsdb_be is not None:
+            self._xsdb_be.close()
+            self._xsdb_be = None
+
+    def __enter__(self) -> "ConnectionManager":
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+
+# ---------------------------------------------------------------------------
+# Public API functions
+# ---------------------------------------------------------------------------
+
+
+def tile_list(
+    *,
+    target: Optional[str] = None,
+    host: Optional[str] = None,
+    port: int = 5555,
+    device_type: Optional[str] = None,
+) -> TileListResult:
+    """Return device geometry and tile layout."""
+    with ConnectionManager(
+        target=target, host=host, port=port, device_type=device_type,
+    ) as conn:
+        info = conn.get_device_info()
+        tiles = enumerate_tiles(info.num_cols, info.num_rows)
+        return TileListResult(
+            num_rows=info.num_rows,
+            num_cols=info.num_cols,
+            backend_id=info.backend_id,
+            backend=conn.scheme,
+            tiles=[TileEntry(col=int(t["col"]), row=int(t["row"]), kind=str(t["kind"])) for t in tiles],
+        )
+
+
+def scan_cores(
+    *,
+    target: Optional[str] = None,
+    host: Optional[str] = None,
+    port: int = 5555,
+    device_type: Optional[str] = None,
+) -> ScanCoresResult:
+    """Survey core status across all AIE tiles."""
+    cs_offset: int = get_core_status_offset(device_type) if device_type else CORE_STATUS_OFFSET
+
+    with ConnectionManager(
+        target=target, host=host, port=port, device_type=device_type,
+    ) as conn:
+        info = conn.get_device_info()
+        tiles = enumerate_tiles(info.num_cols, info.num_rows)
+        aie_tiles = [t for t in tiles if t["kind"] == "aie"]
+
+        reqs = [(int(t["col"]), int(t["row"]), cs_offset) for t in aie_tiles]
+        values = conn.read_regs_sequence(reqs)
+
+        cores = []
+        for t, reg in zip(aie_tiles, values):
+            cores.append(CoreEntry(
+                col=int(t["col"]),
+                row=int(t["row"]),
+                state=summarize_core_status(reg),
+                core_status_reg=reg,
+                flags=flags_from_core_status(reg) or None,
+            ))
+        return ScanCoresResult(cores=cores, core_status_offset=cs_offset)
+
+
+def scan_dma(
+    *,
+    target: Optional[str] = None,
+    host: Optional[str] = None,
+    port: int = 5555,
+    device_type: Optional[str] = None,
+) -> DmaScanResult:
+    """Scan DMA channel status across all tiles."""
+    from aiedbg.dma_status import (
+        MEM_EVENT_STATUS_OFFSETS,
+        decode_tile_dma,
+    )
+
+    dev = device_type or "unknown"
+
+    with ConnectionManager(
+        target=target, host=host, port=port, device_type=device_type,
+    ) as conn:
+        info = conn.get_device_info()
+        tiles = enumerate_tiles(info.num_cols, info.num_rows)
+        aie_tiles = [t for t in tiles if t["kind"] == "aie"]
+
+        reqs: List[Tuple[int, int, int]] = []
+        for t in aie_tiles:
+            col, row = int(t["col"]), int(t["row"])
+            for off in MEM_EVENT_STATUS_OFFSETS:
+                reqs.append((col, row, off))
+
+        values = conn.read_regs_sequence(reqs)
+
+        tile_results: List[Dict[str, Any]] = []
+        for i, t in enumerate(aie_tiles):
+            col, row = int(t["col"]), int(t["row"])
+            regs = (values[i * 4], values[i * 4 + 1],
+                    values[i * 4 + 2], values[i * 4 + 3])
+            channels = decode_tile_dma(regs)
+            tile_results.append({
+                "col": col,
+                "row": row,
+                "tile_type": "aie",
+                "event_status": list(regs),
+                "event_status_hex": [f"0x{r:08X}" for r in regs],
+                "channels": channels,
+            })
+
+        return DmaScanResult(device=dev, tiles=tile_results)
+
+
+def reg_read(
+    *,
+    col: int,
+    row: int,
+    addr: str,
+    target: Optional[str] = None,
+    host: Optional[str] = None,
+    port: int = 5555,
+    device_type: Optional[str] = None,
+) -> RegisterReadResult:
+    """Read a single 32-bit tile register.
+
+    ``addr`` may be a hex string (``"0x32004"``) or a named register
+    (``"corestatus"``).
+    """
+    resolved_addr, event_module = resolve_register_address(col, row, addr, device_type)
+
+    with ConnectionManager(
+        target=target, host=host, port=port, device_type=device_type,
+    ) as conn:
+        value = conn.read_reg(col, row, resolved_addr)
+
+    event_decode = None
+    if event_module:
+        try:
+            from aiedbg.event_decoder import decode_event_status, format_event_status
+            events = decode_event_status(event_module, value)
+            event_decode = {
+                "module_type": event_module,
+                "events": events,
+                "formatted": format_event_status(event_module, value, events),
+            }
+        except Exception:
+            pass
+
+    reg_name = None
+    try:
+        int(addr, 0)
+    except ValueError:
+        reg_name = addr
+
+    return RegisterReadResult(
+        col=col,
+        row=row,
+        addr=resolved_addr,
+        value=value,
+        value_hex=f"0x{value:08X}",
+        register_name=reg_name,
+        event_decode=event_decode,
+    )
+
+
+def reg_write(
+    *,
+    col: int,
+    row: int,
+    addr: int,
+    value: int,
+    target: Optional[str] = None,
+    host: Optional[str] = None,
+    port: int = 5555,
+    device_type: Optional[str] = None,
+) -> RegisterWriteResult:
+    """Write a 32-bit tile register and read back."""
+    with ConnectionManager(
+        target=target, host=host, port=port, device_type=device_type,
+    ) as conn:
+        readback = conn.write_reg(col, row, addr, value)
+    return RegisterWriteResult(
+        col=col, row=row, addr=addr, written=value, readback=readback,
+    )
+
+
+def mem_read(
+    *,
+    col: int,
+    row: int,
+    addr: int,
+    nwords: int,
+    target: Optional[str] = None,
+    host: Optional[str] = None,
+    port: int = 5555,
+    device_type: Optional[str] = None,
+) -> MemoryReadResult:
+    """Read consecutive 32-bit words from tile memory."""
+    with ConnectionManager(
+        target=target, host=host, port=port, device_type=device_type,
+    ) as conn:
+        words = conn.read_mem(col, row, addr, nwords)
+    return MemoryReadResult(col=col, row=row, addr=addr, words=words)
+
+
+def device_status(
+    *,
+    target: Optional[str] = None,
+    host: Optional[str] = None,
+    port: int = 5555,
+    device_type: Optional[str] = None,
+) -> DeviceStatus:
+    """Health check — probe the device and return structured status.
+
+    Unlike other API functions, this **never raises** for "device is down".
+    It returns ``alive=False`` with an ``error`` message instead.
+    """
+    try:
+        scheme, h, p = resolve_endpoint(target=target, host=host, port=port)
+    except (AiedbgError, ValueError) as e:
+        return DeviceStatus(
+            alive=False, backend="unknown", host=host or "unknown",
+            port=port, error=str(e),
+        )
+
+    t0 = time.monotonic()
+    try:
+        with ConnectionManager(target=target, host=h, port=p, device_type=device_type) as conn:
+            info = conn.get_device_info()
+        latency = round((time.monotonic() - t0) * 1000, 1)
+        return DeviceStatus(
+            alive=True,
+            backend=scheme,
+            host=h,
+            port=p,
+            num_rows=info.num_rows,
+            num_cols=info.num_cols,
+            backend_id=info.backend_id,
+            latency_ms=latency,
+        )
+    except Exception as e:
+        latency = round((time.monotonic() - t0) * 1000, 1)
+        return DeviceStatus(
+            alive=False, backend=scheme, host=h, port=p,
+            latency_ms=latency, error=str(e),
+        )
+
+
+def reg_lookup(
+    *,
+    device_type: str,
+    scope: str,
+    register: str,
+) -> RegisterLookupResult:
+    """Offline named register lookup (no connection needed)."""
+    cfg = DEVICE_CONFIGS.get(device_type)
+    if cfg is None or cfg.get("reg_dir") is None:
+        raise RegisterNotFoundError(
+            f"Device {device_type!r} has no register definitions; "
+            f"use a device with reg_dir (e.g. vek385, pal)"
+        )
+
+    from aiedbg.regaddr import addr as reg_addr
+
+    try:
+        result = reg_addr(device_type, scope, register)
+    except ValueError as e:
+        raise RegisterNotFoundError(str(e)) from e
+
+    if result is None:
+        raise RegisterNotFoundError(
+            f"No matches for scope={scope!r} register={register!r} "
+            f"on device {device_type!r}"
+        )
+
+    best = RegisterLookupMatch(
+        module=result["module"],
+        register=result["register"],
+        offset=result["offset"],
+        score=result["score"],
+    )
+    matches = [
+        RegisterLookupMatch(
+            module=m["module"],
+            register=m["register"],
+            offset=m["offset"],
+            score=m["score"],
+        )
+        for m in result.get("all_matches", [])
+    ]
+
+    return RegisterLookupResult(
+        device=device_type,
+        scope=scope,
+        query=register,
+        best=best,
+        matches=matches,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Screenshot (optional deps)
+# ---------------------------------------------------------------------------
+
+
+def capture_grid_screenshot(
+    ansi_text: str,
+    output_path: str,
+    *,
+    cols: int = 120,
+    rows: int = 40,
+    font_size: int = 14,
+) -> ScreenshotResult:
+    """Render ANSI grid text (e.g. from aieshow grids) to a PNG.
+
+    Requires optional dependencies: ``pip install aiedbg[mcp]``
+    """
+    try:
+        import pyte
+        from PIL import Image, ImageDraw, ImageFont
+    except ImportError as e:
+        raise AiedbgError(
+            "Screenshot requires optional deps. Install with: pip install aiedbg[mcp]"
+        ) from e
+
+    import re
+    normalized = ansi_text
+    normalized = normalized.replace("\\033[", "\x1b[")
+    normalized = normalized.replace("\\x1b[", "\x1b[")
+    if "\x1b[" not in normalized:
+        normalized = re.sub(
+            r'\[(\d+(?:;\d+)*)m',
+            lambda m: f"\x1b[{m.group(1)}m",
+            normalized,
+        )
+
+    screen = pyte.Screen(cols, rows)
+    stream = pyte.Stream(screen)
+    stream.feed(normalized)
+
+    # ANSI-16 palette
+    ansi_colors = {
+        "black": (0, 0, 0), "red": (204, 0, 0), "green": (78, 154, 6),
+        "brown": (196, 160, 0), "yellow": (196, 160, 0), "blue": (52, 101, 164),
+        "magenta": (117, 80, 123), "cyan": (6, 152, 154), "white": (211, 215, 207),
+    }
+    bg_color = (30, 30, 30)
+    fg_default = (211, 215, 207)
+
+    font_paths = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+    ]
+    font = ImageFont.load_default()
+    for fp in font_paths:
+        if os.path.exists(fp):
+            font = ImageFont.truetype(fp, size=font_size)
+            break
+
+    bbox = font.getbbox("M")
+    cell_w = int(bbox[2] - bbox[0]) or (font_size // 2 + 1)
+    try:
+        ascent, descent = font.getmetrics()  # type: ignore[union-attr]
+        cell_h = int(ascent + descent)
+    except Exception:
+        cell_h = int(bbox[3] - bbox[1])
+
+    padding = 6
+    img_w = int(cols * cell_w + padding * 2)
+    img_h = int(rows * cell_h + padding * 2)
+    img = Image.new("RGB", (img_w, img_h), bg_color)
+    draw = ImageDraw.Draw(img)
+
+    for r in range(screen.lines):
+        line = screen.buffer.get(r) or {}
+        for c in range(screen.columns):
+            char = line.get(c)
+            if char is None:
+                continue
+            ch = char.data or " "
+            if ch == " ":
+                continue
+
+            fg_name = char.fg if char.fg != "default" else None
+            bg_name = char.bg if char.bg != "default" else None
+
+            fg_rgb = ansi_colors.get(fg_name, fg_default) if fg_name else fg_default
+            bg_rgb_cell = ansi_colors.get(bg_name, None) if bg_name else None
+
+            if fg_name and len(fg_name) == 6:
+                try:
+                    fg_rgb = (int(fg_name[0:2], 16), int(fg_name[2:4], 16), int(fg_name[4:6], 16))
+                except ValueError:
+                    pass
+            if bg_name and len(bg_name) == 6:
+                try:
+                    bg_rgb_cell = (int(bg_name[0:2], 16), int(bg_name[2:4], 16), int(bg_name[4:6], 16))
+                except ValueError:
+                    pass
+
+            if char.reverse:
+                fg_rgb, bg_rgb_cell = (bg_rgb_cell or bg_color), fg_rgb
+
+            x = padding + c * cell_w
+            y = padding + r * cell_h
+
+            if bg_rgb_cell and bg_rgb_cell != bg_color:
+                draw.rectangle([x, y, x + cell_w, y + cell_h], fill=bg_rgb_cell)
+
+            try:
+                draw.text((x, y), ch, font=font, fill=fg_rgb)
+            except Exception:
+                pass
+
+    img.save(output_path, format="PNG", optimize=True)
+    return ScreenshotResult(path=os.path.abspath(output_path), width=cols, height=rows)
+
+
+# ---------------------------------------------------------------------------
+# __all__
+# ---------------------------------------------------------------------------
+
+
+__all__ = [
+    # Exceptions
+    "AiedbgError", "ConnectionFailedError", "DeviceNotFoundError",
+    "RegisterNotFoundError", "ProtocolError", "TimeoutError",
+    # Dataclasses
+    "TileEntry", "TileListResult", "CoreEntry", "ScanCoresResult",
+    "DmaScanResult", "RegisterReadResult", "RegisterWriteResult",
+    "MemoryReadResult", "DeviceStatus", "RegisterLookupMatch",
+    "RegisterLookupResult", "ScreenshotResult",
+    # Connection
+    "ConnectionManager",
+    # Resolution helpers
+    "resolve_endpoint", "auto_discover_board", "test_proxy_connection",
+    "parse_xsdb_target", "resolve_register_address",
+    # API functions
+    "tile_list", "scan_cores", "scan_dma", "reg_read", "reg_write",
+    "mem_read", "device_status", "reg_lookup", "capture_grid_screenshot",
+]

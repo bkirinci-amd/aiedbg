@@ -63,7 +63,7 @@ def _cell(state: str) -> str:
 
 # ── Grid rendering ───────────────────────────────────────────────────────
 
-def _render_grid(
+def render_grid(
     states: Dict[Tuple[int, int], str],
     num_cols: int,
     num_rows: int,
@@ -111,7 +111,7 @@ def _dma_cell(state: str, label: str) -> str:
 
 # ── DMA grid rendering ──────────────────────────────────────────────────
 
-def _render_dma_grid(
+def render_dma_grid(
     dma_states: Dict[Tuple[int, int], Tuple[str, str, str, str]],
     num_cols: int,
     num_rows: int,
@@ -215,7 +215,7 @@ def _dmastatus_cell(state: str, label: str) -> str:
 
 # ── DMA Status grid rendering ───────────────────────────────────────
 
-def _render_dmastatus_grid(
+def render_dmastatus_grid(
     dma_states: Dict[Tuple[int, int], Tuple[str, str, str, str]],
     num_cols: int,
     num_rows: int,
@@ -685,11 +685,11 @@ Connection:
 
             # Render
             if is_dmaevent:
-                grid = _render_dma_grid(dma_states, info.num_cols, info.num_rows)
+                grid = render_dma_grid(dma_states, info.num_cols, info.num_rows)
             elif is_dmastatus:
-                grid = _render_dmastatus_grid(dma_states, info.num_cols, info.num_rows)
+                grid = render_dmastatus_grid(dma_states, info.num_cols, info.num_rows)
             else:
-                grid = _render_grid(states, info.num_cols, info.num_rows)
+                grid = render_grid(states, info.num_cols, info.num_rows)
                 summary = _summary_line(states)
 
             # Cursor home, clear entire screen, then redraw

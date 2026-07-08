@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "aiedbg": {
+      "command": "/scratch/staff/saymanda/home/.local/bin/aiedbg-mcp",
+      "args": [],
+      "env": {
+        "AIEDBG_NO_TIMEOUT": "1"
+      }
+    }
+  }
+}
