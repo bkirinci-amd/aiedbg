@@ -280,6 +280,53 @@ def test_proxy_connection(host: str, port: int, *, timeout: float = 2.0) -> bool
         return False
 
 
+def test_ssh_access(host: str, *, timeout: float = 5.0) -> Tuple[bool, str]:
+    """Test if SSH key-based auth works to a host.
+
+    Returns ``(success, message)``.  Does not attempt password auth —
+    uses ``BatchMode=yes`` so it fails immediately if keys aren't set up.
+    """
+    import glob
+    has_key = bool(glob.glob(os.path.expanduser("~/.ssh/id_*")))
+
+    try:
+        result = subprocess.run(
+            [
+                "ssh", "-o", "BatchMode=yes",
+                "-o", "ConnectTimeout=" + str(int(timeout)),
+                "-o", "StrictHostKeyChecking=no",
+                host, "echo", "ok",
+            ],
+            capture_output=True, text=True, timeout=timeout + 2,
+        )
+        if result.returncode == 0 and "ok" in result.stdout:
+            return True, "SSH key auth works"
+
+        if has_key:
+            steps = (
+                f"SSH key exists but auth failed for {host}. "
+                f"Push your public key to the host:\n"
+                f"  ssh-copy-id {host}\n"
+                f"Then verify with:\n"
+                f"  ssh {host} echo ok"
+            )
+        else:
+            steps = (
+                f"SSH key auth not configured for {host}. "
+                f"Run these commands to set up:\n"
+                f"  1. Generate a key:  ssh-keygen -t rsa -f ~/.ssh/id_rsa\n"
+                f"  2. Push to host:    ssh-copy-id {host}\n"
+                f"  3. Verify:          ssh {host} echo ok"
+            )
+        return False, steps
+    except subprocess.TimeoutExpired:
+        return False, f"SSH to {host} timed out after {timeout}s"
+    except FileNotFoundError:
+        return False, "ssh not found in PATH"
+    except Exception as e:
+        return False, f"SSH test failed: {e}"
+
+
 def auto_discover_board(*, silent: bool = False) -> Optional[Tuple[str, str, int]]:
     """Auto-discover an active board and farm host using cluster-ping.
 
@@ -1068,6 +1115,24 @@ class DeployResult:
         return asdict(self)
 
 
+def _resolve_farm_host(board: str) -> Optional[str]:
+    """Resolve farm host for a board name via cluster-ping."""
+    dt = board.split("-")[0] if "-" in board else board
+    try:
+        cp = subprocess.run(
+            ["/proj/systest/bin/cluster-ping", dt],
+            capture_output=True, text=True, timeout=10,
+        )
+        for line in cp.stdout.splitlines():
+            if board in line:
+                parts = line.split()
+                if len(parts) >= 2:
+                    return parts[1]
+    except Exception:
+        pass
+    return None
+
+
 def deploy_board(
     *,
     board: Optional[str] = None,
@@ -1081,9 +1146,29 @@ def deploy_board(
     Either ``board`` (e.g. "vek280-4") or ``host`` (SSH farm host) is required.
     If ``boot_bin`` and ``customer_elf`` are provided, deploys the customer
     application first, then attaches the debug server.
+
+    Requires SSH key-based auth to the farm host. If not configured,
+    returns an error with setup instructions.
     """
     if not board and not host:
         raise AiedbgError("One of board= or host= is required for deploy")
+
+    farm_host = host
+    if not farm_host and board:
+        farm_host = _resolve_farm_host(board)
+        if not farm_host:
+            return DeployResult(
+                success=False, board=board, farm_host=None,
+                message=f"Could not resolve farm host for board {board!r}",
+                output="",
+            )
+
+    ssh_ok, ssh_msg = test_ssh_access(str(farm_host))
+    if not ssh_ok:
+        return DeployResult(
+            success=False, board=board or "", farm_host=farm_host,
+            message=ssh_msg, output="",
+        )
 
     cmd = ["aiedbg-deploy"]
     if host:
@@ -1101,23 +1186,6 @@ def deploy_board(
         result = subprocess.run(
             cmd, capture_output=True, text=True, timeout=300,
         )
-        farm_host = host
-        if not farm_host and board:
-            dt = board.split("-")[0] if "-" in board else board
-            try:
-                cp = subprocess.run(
-                    ["/proj/systest/bin/cluster-ping", dt],
-                    capture_output=True, text=True, timeout=10,
-                )
-                for line in cp.stdout.splitlines():
-                    if board in line:
-                        parts = line.split()
-                        if len(parts) >= 2:
-                            farm_host = parts[1]
-                            break
-            except Exception:
-                pass
-
         return DeployResult(
             success=(result.returncode == 0),
             board=board or "",
@@ -1127,17 +1195,17 @@ def deploy_board(
         )
     except subprocess.TimeoutExpired:
         return DeployResult(
-            success=False, board=board or "", farm_host=host,
+            success=False, board=board or "", farm_host=farm_host,
             message="Deploy timed out after 300s", output="",
         )
     except FileNotFoundError:
         return DeployResult(
-            success=False, board=board or "", farm_host=host,
+            success=False, board=board or "", farm_host=farm_host,
             message="aiedbg-deploy not found in PATH", output="",
         )
     except Exception as e:
         return DeployResult(
-            success=False, board=board or "", farm_host=host,
+            success=False, board=board or "", farm_host=farm_host,
             message=str(e), output="",
         )
 
@@ -1151,9 +1219,29 @@ def setup_debug(
 
     This is equivalent to running ``aiedbg-setup --board <board>``.
     Sets up COM0 monitoring, TCP proxy, and deploys the debug server.
+
+    Requires SSH key-based auth to the farm host. If not configured,
+    returns an error with setup instructions.
     """
     if not board and not host:
         raise AiedbgError("One of board= or host= is required for setup")
+
+    farm_host = host
+    if not farm_host and board:
+        farm_host = _resolve_farm_host(board)
+        if not farm_host:
+            return DeployResult(
+                success=False, board=board, farm_host=None,
+                message=f"Could not resolve farm host for board {board!r}",
+                output="",
+            )
+
+    ssh_ok, ssh_msg = test_ssh_access(str(farm_host))
+    if not ssh_ok:
+        return DeployResult(
+            success=False, board=board or "", farm_host=farm_host,
+            message=ssh_msg, output="",
+        )
 
     cmd = ["aiedbg-setup"]
     if host:
@@ -1168,18 +1256,18 @@ def setup_debug(
         return DeployResult(
             success=(result.returncode == 0),
             board=board or "",
-            farm_host=host,
+            farm_host=farm_host,
             message="Setup completed" if result.returncode == 0 else f"Setup failed (exit {result.returncode})",
             output=result.stderr + result.stdout,
         )
     except subprocess.TimeoutExpired:
         return DeployResult(
-            success=False, board=board or "", farm_host=host,
+            success=False, board=board or "", farm_host=farm_host,
             message="Setup timed out after 600s", output="",
         )
     except Exception as e:
         return DeployResult(
-            success=False, board=board or "", farm_host=host,
+            success=False, board=board or "", farm_host=farm_host,
             message=str(e), output="",
         )
 
@@ -1401,7 +1489,7 @@ __all__ = [
     "ConnectionManager",
     # Resolution helpers
     "resolve_endpoint", "auto_discover_board", "test_proxy_connection",
-    "parse_xsdb_target", "resolve_register_address",
+    "test_ssh_access", "parse_xsdb_target", "resolve_register_address",
     # API functions
     "tile_list", "scan_cores", "scan_dma", "reg_read", "reg_write",
     "reg_read_mmio", "reg_write_mmio",
