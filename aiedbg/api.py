@@ -720,20 +720,26 @@ def reg_write(
     *,
     col: int,
     row: int,
-    addr: int,
+    addr: str,
     value: int,
     target: Optional[str] = None,
     host: Optional[str] = None,
     port: int = 5555,
     device_type: Optional[str] = None,
 ) -> RegisterWriteResult:
-    """Write a 32-bit tile register and read back."""
+    """Write a 32-bit tile register and read back.
+
+    ``addr`` may be a hex string (``"0x32004"``) or a named register
+    (``"corecontrol"``) on VEK385/PAL devices.
+    """
+    resolved_addr, _ = resolve_register_address(col, row, addr, device_type)
+
     with ConnectionManager(
         target=target, host=host, port=port, device_type=device_type,
     ) as conn:
-        readback = conn.write_reg(col, row, addr, value)
+        readback = conn.write_reg(col, row, resolved_addr, value)
     return RegisterWriteResult(
-        col=col, row=row, addr=addr, written=value, readback=readback,
+        col=col, row=row, addr=resolved_addr, written=value, readback=readback,
     )
 
 
@@ -971,6 +977,204 @@ def capture_grid_screenshot(
 
 
 # ---------------------------------------------------------------------------
+# MMIO register access
+# ---------------------------------------------------------------------------
+
+
+def reg_read_mmio(
+    *,
+    mmio_addr: int,
+    target: Optional[str] = None,
+    host: Optional[str] = None,
+    port: int = 5555,
+    device_type: Optional[str] = None,
+) -> RegisterReadResult:
+    """Read a register via full 64-bit MMIO address.
+
+    Decomposes the MMIO address into (col, row, offset) automatically.
+    """
+    col, row, offset = baremetal.decompose_mmio_addr(mmio_addr)
+
+    with ConnectionManager(
+        target=target, host=host, port=port, device_type=device_type,
+    ) as conn:
+        value = conn.read_reg(col, row, offset)
+
+    return RegisterReadResult(
+        col=col, row=row, addr=offset, value=value,
+        value_hex=f"0x{value:08X}",
+    )
+
+
+def reg_write_mmio(
+    *,
+    mmio_addr: int,
+    value: int,
+    target: Optional[str] = None,
+    host: Optional[str] = None,
+    port: int = 5555,
+    device_type: Optional[str] = None,
+) -> RegisterWriteResult:
+    """Write a register via full 64-bit MMIO address and read back."""
+    col, row, offset = baremetal.decompose_mmio_addr(mmio_addr)
+
+    with ConnectionManager(
+        target=target, host=host, port=port, device_type=device_type,
+    ) as conn:
+        readback = conn.write_reg(col, row, offset, value)
+
+    return RegisterWriteResult(
+        col=col, row=row, addr=offset, written=value, readback=readback,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Callstack operations
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CallstackResult:
+    command: str
+    tile: Optional[Dict[str, int]]
+    data: Dict[str, Any]
+
+    def to_dict(self) -> Dict[str, Any]:
+        d: Dict[str, Any] = {"command": self.command}
+        if self.tile is not None:
+            d["tile"] = self.tile
+        d.update(self.data)
+        return d
+
+
+def _run_callstack_cli(
+    action: str,
+    *,
+    col: Optional[int] = None,
+    row: Optional[int] = None,
+    work_dir: str,
+    target: Optional[str] = None,
+    device_type: Optional[str] = None,
+    enhanced: bool = False,
+) -> CallstackResult:
+    """Run a callstack subcommand via the Click CLI runner and return parsed JSON."""
+    try:
+        from aiedbg.callstack.unified_cli import callstack
+        from click.testing import CliRunner
+    except ImportError as e:
+        raise AiedbgError(f"Callstack module not available: {e}") from e
+
+    cmd_args = [
+        "--work-dir", work_dir,
+        "--json",
+    ]
+    if device_type:
+        cmd_args.extend(["--device-type", device_type])
+    if target:
+        cmd_args.extend(["--target", target])
+
+    cmd_args.append(action)
+
+    if col is not None and row is not None:
+        cmd_args.extend([str(col), str(row)])
+    if enhanced and action == "stream":
+        cmd_args.append("--enhanced")
+
+    runner = CliRunner()
+    result = runner.invoke(callstack, cmd_args)
+
+    if result.exit_code and result.exit_code != 0:
+        error_msg = result.output.strip() if result.output else "callstack command failed"
+        raise AiedbgError(error_msg)
+
+    import json as _json
+    try:
+        parsed = _json.loads(result.output)
+    except (ValueError, TypeError):
+        parsed = {"raw_output": result.output.strip()}
+
+    tile_info = None
+    if col is not None and row is not None:
+        tile_info = {"col": col, "row": row}
+
+    return CallstackResult(
+        command=f"callstack {action}",
+        tile=tile_info,
+        data=parsed,
+    )
+
+
+def callstack_show(
+    *,
+    col: int,
+    row: int,
+    work_dir: str,
+    target: Optional[str] = None,
+    device_type: Optional[str] = None,
+) -> CallstackResult:
+    """Get GDB-style call stack for an AIE tile.
+
+    Requires ``--work-dir`` pointing to a directory containing
+    ``aie/<col>_<row>/Release/<col>_<row>.txt`` debug artifacts.
+    """
+    return _run_callstack_cli(
+        "show", col=col, row=row, work_dir=work_dir,
+        target=target, device_type=device_type,
+    )
+
+
+def callstack_host(
+    *,
+    work_dir: str,
+) -> CallstackResult:
+    """Analyse host ARM CPU processes related to AIE workloads."""
+    return _run_callstack_cli("host", work_dir=work_dir)
+
+
+def callstack_tiles(
+    *,
+    work_dir: str,
+) -> CallstackResult:
+    """List tiles that have debug artifacts in the work directory."""
+    return _run_callstack_cli("tiles", work_dir=work_dir)
+
+
+def callstack_layers(
+    *,
+    col: int,
+    row: int,
+    work_dir: str,
+    target: Optional[str] = None,
+    device_type: Optional[str] = None,
+) -> CallstackResult:
+    """Run L4-to-L1 hierarchical analysis for an AIE tile.
+
+    Returns four layers of analysis: L4 (computation semantics),
+    L3 (computation unit), L2 (scheduling logic), L1 (physical hardware).
+    """
+    return _run_callstack_cli(
+        "layers", col=col, row=row, work_dir=work_dir,
+        target=target, device_type=device_type,
+    )
+
+
+def callstack_stream(
+    *,
+    col: int,
+    row: int,
+    work_dir: str,
+    target: Optional[str] = None,
+    device_type: Optional[str] = None,
+    enhanced: bool = False,
+) -> CallstackResult:
+    """Stream-aware callstack with bottleneck analysis for an AIE tile."""
+    return _run_callstack_cli(
+        "stream", col=col, row=row, work_dir=work_dir,
+        target=target, device_type=device_type, enhanced=enhanced,
+    )
+
+
+# ---------------------------------------------------------------------------
 # __all__
 # ---------------------------------------------------------------------------
 
@@ -983,7 +1187,7 @@ __all__ = [
     "TileEntry", "TileListResult", "CoreEntry", "ScanCoresResult",
     "DmaScanResult", "RegisterReadResult", "RegisterWriteResult",
     "MemoryReadResult", "DeviceStatus", "RegisterLookupMatch",
-    "RegisterLookupResult", "ScreenshotResult",
+    "RegisterLookupResult", "ScreenshotResult", "CallstackResult",
     # Connection
     "ConnectionManager",
     # Resolution helpers
@@ -991,5 +1195,8 @@ __all__ = [
     "parse_xsdb_target", "resolve_register_address",
     # API functions
     "tile_list", "scan_cores", "scan_dma", "reg_read", "reg_write",
+    "reg_read_mmio", "reg_write_mmio",
     "mem_read", "device_status", "reg_lookup", "capture_grid_screenshot",
+    "callstack_show", "callstack_host", "callstack_tiles",
+    "callstack_layers", "callstack_stream",
 ]
