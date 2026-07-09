@@ -2622,25 +2622,27 @@ def main():
     child.logfile_read = sys.stdout
 
     # ── Step 3: check board state via inline TCL ────────────────────────
-    # Send all TCL commands as a single semicolon-joined line so XSDB
-    # executes them sequentially (separate sendline calls race because
-    # pexpect sends before XSDB finishes the previous command).
-    # This also avoids NFS path mismatches from sourcing a file.
+    # Send all commands as one line. XSDB echoes the line (including
+    # the markers) then executes it, printing them again as output.
+    # We expect ===TARGETS_END=== twice: first the echo, then the output.
     print(f"\n[Step 3] Checking board state via TCL commands...")
     tcl_inline = (
         'puts "===CHECK_START==="; '
         'conn; '
-        'after 3000; '
+        'after 5000; '
         'puts "===TARGETS_BEGIN==="; '
         'puts [targets]; '
         'puts "===TARGETS_END==="'
     )
     child.sendline(tcl_inline)
-    idx = child.expect([r'===TARGETS_END===', pexpect.TIMEOUT], timeout=180)
+    # First match: the command echo
+    idx = child.expect([r'===TARGETS_END===', pexpect.TIMEOUT], timeout=30)
+    if idx == 0:
+        # Second match: the actual output
+        idx = child.expect([r'===TARGETS_END===', pexpect.TIMEOUT], timeout=180)
     raw_output = child.before or ''
-    # Strip ANSI escape codes (cursor movement, color, erase) that XSDB/
-    # pexpect injects — these corrupt marker parsing.
-    full_output = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', raw_output)
+    # Strip ANSI escape codes and carriage returns
+    full_output = re.sub(r'\x1b(\[[0-9;]*[A-Za-z]|M)', '', raw_output)
     full_output = re.sub(r'\r', '', full_output)
 
     if idx == 1:
