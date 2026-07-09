@@ -1065,6 +1065,36 @@ def parse_targets_file(targets_file):
 
 
 
+def _parse_targets_text(text):
+    """Parse XSDB 'targets' output from a string (same logic as parse_targets_file)."""
+    cores = []
+    for line in text.splitlines():
+        m = re.match(r'^\s*(\d+)\s*\*?\s*(.+)$', line)
+        if not m:
+            continue
+        num, label = int(m.group(1)), m.group(2).strip()
+        state = "Unknown"
+        for s in ("Running", "Stopped", "Halted", "Power On Reset",
+                  "Lock Step Mode", "No Power", "Sleeping"):
+            if s in label:
+                state = s
+                break
+        if state == "Unknown" and "isolation" in label.lower():
+            state = "Isolated"
+        core_type = "other"
+        if any(x in label for x in ('Cortex-A72', 'Cortex-A53', 'Cortex-A78')):
+            core_type = "apu"
+        elif any(x in label for x in ('Cortex-R5', 'Cortex-R52')):
+            core_type = "rpu"
+        mi = re.search(r'#\s*(\d+)', label)
+        core_index = int(mi.group(1)) if mi else None
+        cores.append({
+            'id': num, 'label': label, 'state': state,
+            'type': core_type, 'core_index': core_index,
+        })
+    return cores
+
+
 def print_board_status(cores):
     """Print a formatted board status table from parsed targets."""
     apu_cores = [c for c in cores if c['type'] == 'apu']
@@ -2592,14 +2622,15 @@ def main():
     child.logfile_read = sys.stdout
 
     # ── Step 3: check board state via inline TCL commands ──────────────
-    # Send TCL commands directly to XSDB instead of sourcing a file.
-    # This avoids NFS/home-directory path mismatches between the local
-    # machine and the farm host where XSDB runs.
+    # Send TCL commands directly to XSDB and capture targets from stdout
+    # instead of writing to a file. This avoids NFS/home-directory path
+    # mismatches between the local machine and the farm host.
     print(f"\n[Step 3] Checking board state via TCL commands...")
     child.sendline('puts "===CHECK_START==="')
     child.sendline('conn')
     child.sendline('after 3000')
-    child.sendline(f'set fp [open "{targets_file}" w]; puts $fp [targets]; close $fp')
+    child.sendline('puts "===TARGETS_BEGIN==="')
+    child.sendline('puts [targets]')
     child.sendline('puts "===TARGETS_END==="')
     idx = child.expect([r'===TARGETS_END===', pexpect.TIMEOUT], timeout=180)
     full_output = child.before or ''
@@ -2636,9 +2667,24 @@ def main():
         sys.exit(1)
 
     print("\n[Step 3] Board status:")
-    cores = parse_targets_file(targets_file)
+    # Parse targets from stdout (between markers) and also write to file for
+    # backward compatibility with downstream code that reads the targets file.
+    targets_text = ""
+    if "===TARGETS_BEGIN===" in full_output:
+        begin = full_output.index("===TARGETS_BEGIN===") + len("===TARGETS_BEGIN===")
+        end = full_output.index("===TARGETS_END===") if "===TARGETS_END===" in full_output else len(full_output)
+        targets_text = full_output[begin:end].strip()
+    if targets_text:
+        try:
+            with open(targets_file, "w") as _tf:
+                _tf.write(targets_text)
+        except Exception:
+            pass
+    cores = parse_targets_file(targets_file) if os.path.exists(targets_file) else {}
+    if not cores and targets_text:
+        cores = _parse_targets_text(targets_text)
     if not cores:
-        print("  (no targets parsed from file)")
+        print("  (no targets parsed)")
 
     running_apu, running_rpu = print_board_status(cores) if cores else ([], [])
     warn_if_a72_not_usable(cores)

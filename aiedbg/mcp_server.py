@@ -43,14 +43,13 @@ mcp = FastMCP(
 ## Board Setup & Connection
 To connect to a board, the debug server must be running. The workflow is:
 1. Call `discover_boards` to find available boards (status "ok" = free).
-2. User must reserve the board first:
-     /proj/systest/bin/systest <board-name>   (e.g. systest vek280-4)
-   This is interactive and must be run by the user in a terminal.
-3. Call `setup_debug(board="vek280-4")` or `deploy_board(board="vek280-4")`.
-   These tools validate SSH access and return the exact shell command to run.
-   They do NOT execute the deploy themselves.
-4. Run the returned command via Bash so the user can see the output.
-5. After deploy completes, use `device_status` to verify the connection.
+2. Call `reserve_board("vek280-4")` to reserve the board via systest.
+   The reservation is held in the background until `release_board()`.
+3. Call `deploy_board("vek280-4")` or `setup_debug("vek280-4")`.
+   These validate SSH, then run the deploy directly (may take minutes).
+4. Use `device_status` to verify the connection is live.
+5. Debug with scan_cores, reg_read, callstack, etc.
+6. Call `release_board()` when done — powers off and releases the board.
 
 If SSH keys are not configured, the tools return step-by-step instructions
 for the user to set up SSH key auth.
@@ -555,10 +554,6 @@ def release_board() -> Dict[str, Any]:
     return _safe_call(api.release_board)
 
 
-# NOTE: deploy_board and setup_debug do NOT execute the deploy themselves.
-# They validate SSH access and board availability, then return the exact
-# command to run.  The AI agent should execute the returned command via
-# Bash so the user can see the output and Ctrl-C if needed.
 
 
 # ---------------------------------------------------------------------------
