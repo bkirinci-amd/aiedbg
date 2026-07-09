@@ -2884,7 +2884,7 @@ def main():
                             )
                 else:
                     print("  (no targets parsed from file)", flush=True)
-        elif refresh_tcl_ok:
+        else:
             print("\n[Step 5b] [WARN] XSDB session closed; skipping post-attach targets view.", flush=True)
 
     print_deployment_summary(result)
