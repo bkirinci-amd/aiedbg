@@ -2621,17 +2621,21 @@ def main():
 
     child.logfile_read = sys.stdout
 
-    # ── Step 3: check board state via inline TCL commands ──────────────
-    # Send TCL commands directly to XSDB and capture targets from stdout
-    # instead of writing to a file. This avoids NFS/home-directory path
-    # mismatches between the local machine and the farm host.
+    # ── Step 3: check board state via inline TCL ────────────────────────
+    # Send all TCL commands as a single semicolon-joined line so XSDB
+    # executes them sequentially (separate sendline calls race because
+    # pexpect sends before XSDB finishes the previous command).
+    # This also avoids NFS path mismatches from sourcing a file.
     print(f"\n[Step 3] Checking board state via TCL commands...")
-    child.sendline('puts "===CHECK_START==="')
-    child.sendline('conn')
-    child.sendline('after 3000')
-    child.sendline('puts "===TARGETS_BEGIN==="')
-    child.sendline('puts [targets]')
-    child.sendline('puts "===TARGETS_END==="')
+    tcl_inline = (
+        'puts "===CHECK_START==="; '
+        'conn; '
+        'after 3000; '
+        'puts "===TARGETS_BEGIN==="; '
+        'puts [targets]; '
+        'puts "===TARGETS_END==="'
+    )
+    child.sendline(tcl_inline)
     idx = child.expect([r'===TARGETS_END===', pexpect.TIMEOUT], timeout=180)
     raw_output = child.before or ''
     # Strip ANSI escape codes (cursor movement, color, erase) that XSDB/
