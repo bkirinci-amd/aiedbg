@@ -1393,7 +1393,11 @@ def deploy_board(
     After successful deployment, the board's debug server will be accessible
     via the proxy at farm_host:15555. Use device_status to verify.
 
-    This operation may take several minutes.
+    This operation may take several minutes. The deployment process:
+    1. Resolves the farm host for the board
+    2. Deploys BOOT.BIN + ELF to the board via JTAG
+    3. Starts the debug server
+    4. Returns connection details
     """
     if not board and not host:
         raise AiedbgError("One of board= or host= is required for deploy")
@@ -1407,13 +1411,6 @@ def deploy_board(
                 message=f"Could not resolve farm host for board {board!r}",
                 output="",
             )
-
-    ssh_ok, ssh_msg = test_ssh_access(str(farm_host))
-    if not ssh_ok:
-        return DeployResult(
-            success=False, board=board or "", farm_host=farm_host,
-            message=ssh_msg, output="",
-        )
 
     cmd = ["aiedbg-deploy"]
     if host:
@@ -1459,13 +1456,6 @@ def setup_debug(
                 message=f"Could not resolve farm host for board {board!r}",
                 output="",
             )
-
-    ssh_ok, ssh_msg = test_ssh_access(str(farm_host))
-    if not ssh_ok:
-        return DeployResult(
-            success=False, board=board or "", farm_host=farm_host,
-            message=ssh_msg, output="",
-        )
 
     cmd = ["aiedbg-setup"]
     if host:
