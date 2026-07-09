@@ -2633,7 +2633,11 @@ def main():
     child.sendline('puts [targets]')
     child.sendline('puts "===TARGETS_END==="')
     idx = child.expect([r'===TARGETS_END===', pexpect.TIMEOUT], timeout=180)
-    full_output = child.before or ''
+    raw_output = child.before or ''
+    # Strip ANSI escape codes (cursor movement, color, erase) that XSDB/
+    # pexpect injects — these corrupt marker parsing.
+    full_output = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', raw_output)
+    full_output = re.sub(r'\r', '', full_output)
 
     if idx == 1:
         print(f"\n[ERROR] TCL script timed out after 180s.")
@@ -2832,21 +2836,12 @@ def main():
     result = deploy_debug_server(config)
 
     if result.get("success"):
-        refresh_tcl_path = os.path.expanduser("~/aie_debug_targets_refresh.tcl")
-        refresh_tcl_ok = False
-        try:
-            write_targets_refresh_tcl(refresh_tcl_path, targets_file)
-            refresh_tcl_ok = True
-        except OSError as exc:
-            print(
-                f"\n[Step 5b] [WARN] Could not write refresh TCL ({exc}); "
-                "skipping post-attach XSDB targets view.",
-                flush=True,
-            )
-        if refresh_tcl_ok and xsdb_engine.isalive():
+        if xsdb_engine.isalive():
             print("\n[Step 5b] XSDB targets after debug-server attach...", flush=True)
             xsdb_engine.logfile_read = sys.stdout
-            xsdb_engine.sendline(f"source {refresh_tcl_path}")
+            xsdb_engine.sendline('puts "===TARGETS_BEGIN==="')
+            xsdb_engine.sendline('puts [targets]')
+            xsdb_engine.sendline('puts "===TARGETS_END==="')
             idx = xsdb_engine.expect([r"===TARGETS_END===", pexpect.TIMEOUT], timeout=120)
             if idx != 0:
                 print(
@@ -2854,7 +2849,20 @@ def main():
                     flush=True,
                 )
             else:
-                cores_post = parse_targets_file(targets_file)
+                refresh_raw = xsdb_engine.before or ''
+                refresh_clean = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', refresh_raw)
+                refresh_clean = re.sub(r'\r', '', refresh_clean)
+                refresh_targets = ""
+                if "===TARGETS_BEGIN===" in refresh_clean:
+                    rb = refresh_clean.index("===TARGETS_BEGIN===") + len("===TARGETS_BEGIN===")
+                    refresh_targets = refresh_clean[rb:].strip()
+                if refresh_targets:
+                    try:
+                        with open(targets_file, "w") as _tf:
+                            _tf.write(refresh_targets)
+                    except Exception:
+                        pass
+                cores_post = _parse_targets_text(refresh_targets) if refresh_targets else parse_targets_file(targets_file)
                 print("\n[Step 5b] Board status:")
                 if cores_post:
                     print_board_status(cores_post)
