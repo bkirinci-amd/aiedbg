@@ -384,18 +384,7 @@ def _print_outcome(
         print(bar + "\n", file=sys.stderr)
 
 
-def copy_to_home(local_path: str, dest_name: str) -> str:
-    """Copy file to ~/ so XSDB on the systest host sees the same path."""
-    home = os.path.expanduser("~")
-    dest = os.path.join(home, dest_name)
-    src = os.path.abspath(os.path.expanduser(local_path))
-    if os.path.abspath(src) != os.path.abspath(dest):
-        shutil.copy2(src, dest)
-        print(f"[Setup] {os.path.basename(src)} -> {dest}")
-    return dest
-
-
-def cleanup_systest_session(child, board_prompt: str) -> None:
+from clients.farm_staging import prepare_xsdb_artifact
     if child is None:
         return
     try:
@@ -952,8 +941,32 @@ def main() -> int:
         _print_outcome(False, boardname, boot_local, elf_local, "customer ELF not found")
         return 2
 
-    boot_path = copy_to_home(boot_local, os.path.basename(boot_local))
-    elf_path = copy_to_home(elf_local, os.path.basename(elf_local))
+    com0_user = (getattr(args, "com0_user", None) or os.environ.get("USER", "") or "").strip()
+
+    def _ensure_auth(target: str) -> None:
+        from clients.aie_debug_attach import ensure_ssh_key_auth
+
+        ensure_ssh_key_auth(target)
+
+    try:
+        boot_path = prepare_xsdb_artifact(
+            boot_local,
+            os.path.basename(boot_local),
+            farm_from_ping or None,
+            com0_user or None,
+            ensure_auth=_ensure_auth if farm_from_ping else None,
+        )
+        elf_path = prepare_xsdb_artifact(
+            elf_local,
+            os.path.basename(elf_local),
+            farm_from_ping or None,
+            com0_user or None,
+            ensure_auth=_ensure_auth if farm_from_ping else None,
+        )
+    except (FileNotFoundError, RuntimeError) as exc:
+        print(f"Error: could not stage deploy artifacts: {exc}", file=sys.stderr)
+        _print_outcome(False, boardname, boot_local, elf_local, str(exc))
+        return 2
 
     xsdb_log: list[str] = []
 

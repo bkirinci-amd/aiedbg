@@ -727,14 +727,21 @@ def resolve_console2_farm_host(args, boardname: str) -> tuple[str, str]:
 
 # ── File helpers ─────────────────────────────────────────────────────
 
-def copy_to_home(local_path, dest_name):
-    """Copy a file to ~/ (NFS home, visible from all farm hosts)."""
-    home = os.path.expanduser("~")
-    dest = os.path.join(home, dest_name)
-    if os.path.abspath(local_path) != os.path.abspath(dest):
-        shutil.copy2(local_path, dest)
-        print(f"[Setup] {os.path.basename(local_path)} -> {dest}")
-    return dest
+try:
+    from clients.farm_staging import prepare_xsdb_artifact
+except ImportError:
+    from farm_staging import prepare_xsdb_artifact
+
+
+def copy_to_home(local_path, dest_name, farm_host=None, username=None):
+    """Prepare artifact path for XSDB (stage to farm host when farm_host is set)."""
+    return prepare_xsdb_artifact(
+        local_path,
+        dest_name,
+        farm_host,
+        username,
+        ensure_auth=ensure_ssh_key_auth,
+    )
 
 
 # ── Verification Functions for Dual-APU Integration Testing ─────────
@@ -1953,11 +1960,6 @@ def main():
     # Determine board-specific XSDB targets
     boot_target, elf_target = get_xsdb_targets(args.board_type, boardname)
 
-    # Copy client to NFS home (needed for SSH-based probes)
-    client_src = os.path.join(repo_root, "clients/resnet_binary_client.py")
-    if os.path.exists(client_src):
-        copy_to_home(client_src, "resnet_binary_client.py")
-
     # ── Mode 1: check-only ───────────────────────────────────────────
     if args.check_only:
         if not farm_host:
@@ -2006,7 +2008,17 @@ def main():
     if farm_host:
         args.farm_host = farm_host
 
-    # ── Validate ELF + copy to ~/ (attach-only, or combined BOOT+customer+--elf) ─
+    # Stage resnet_binary_client.py to farm (needed for SSH-based TCP probes on farm host).
+    client_src = os.path.join(repo_root, "clients/resnet_binary_client.py")
+    if os.path.exists(client_src) and farm_host:
+        try:
+            copy_to_home(client_src, "resnet_binary_client.py", farm_host, username)
+        except Exception as exc:
+            print(f"[WARN] Could not stage resnet_binary_client.py to {farm_host}: {exc}", flush=True)
+    elif os.path.exists(client_src):
+        copy_to_home(client_src, "resnet_binary_client.py", None, username)
+
+    # ── Validate ELF + stage for XSDB (attach-only, or combined BOOT+customer+--elf) ─
     elf_xsdb_path = None
     if args.elf:
         elf_local = os.path.abspath(os.path.expanduser(args.elf))
@@ -2014,9 +2026,9 @@ def main():
             print(f"Error: ELF file not found: {elf_local}")
             sys.exit(1)
         elf_basename = os.path.basename(elf_local)
-        elf_xsdb_path = copy_to_home(elf_local, elf_basename)
+        elf_xsdb_path = copy_to_home(elf_local, elf_basename, farm_host, username)
 
-    # ── Validate + copy boot-bin and customer-elf if provided ────────
+    # ── Validate + stage boot-bin and customer-elf if provided ───────
     boot_bin_path = None
     customer_elf_path = None
     if args.boot_bin:
@@ -2024,13 +2036,17 @@ def main():
         if not os.path.exists(boot_bin_local):
             print(f"Error: BOOT.BIN not found: {boot_bin_local}")
             sys.exit(1)
-        boot_bin_path = copy_to_home(boot_bin_local, os.path.basename(boot_bin_local))
+        boot_bin_path = copy_to_home(
+            boot_bin_local, os.path.basename(boot_bin_local), farm_host, username
+        )
     if args.customer_elf:
         cust_elf_local = os.path.abspath(os.path.expanduser(args.customer_elf))
         if not os.path.exists(cust_elf_local):
             print(f"Error: Customer ELF not found: {cust_elf_local}")
             sys.exit(1)
-        customer_elf_path = copy_to_home(cust_elf_local, os.path.basename(cust_elf_local))
+        customer_elf_path = copy_to_home(
+            cust_elf_local, os.path.basename(cust_elf_local), farm_host, username
+        )
 
     # ── Generate TCL script (targets only — no device program) ───────
     tcl_path = os.path.expanduser("~/aie_debug_deploy.tcl")

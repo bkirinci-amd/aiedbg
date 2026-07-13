@@ -270,11 +270,19 @@ pip install -e ".[mcp]"
 
 ## Known Limitations
 
-### Deploy Path Issue
+### Deploy artifact staging (automatic)
 
-When `aiedbg-deploy` programs BOOT.BIN and customer ELF, it uses local paths (e.g. `/scratch/staff/saymanda/home/Vek280BOOT.BIN`) in XSDB `device program` commands. These paths may not be accessible from the XSDB session running on the farm host if NFS mounts differ. The deploy team is working on a fix for file staging.
+When you pass ``boot_bin`` / ``customer_elf`` paths (from a project tree, shared path, or
+``~/`` on your build machine), ``aiedbg-deploy`` **automatically SCPs** them to the farm
+host's ``~/`` before XSDB runs ``device program`` / ``dow``. No manual upload step is
+required beyond the one-time SSH key setup below.
 
-**Workaround**: Ensure the BOOT.BIN and ELF files exist at paths accessible from the farm host, or use a shared `/tmp/` location.
+- Uses the **same SSH keys** as the rest of deploy (``BatchMode`` / ``ssh-copy-id``).
+- XSDB receives farm-visible paths such as ``/home/$USER/Vek280BOOT.BIN``.
+- Set ``AIEDBG_SKIP_STAGING=1`` to restore legacy local-``~/`` copy only (debugging).
+
+If staging fails, check: board reserved (``reserve_board`` / systest), ``ssh HOST echo ok``,
+and that the source BIN/ELF path exists on the machine running deploy.
 
 ### XSDB Targets Parsing
 
@@ -297,4 +305,5 @@ The XSDB session injects ANSI escape codes that can interfere with output parsin
 | `aiedbg/__main__.py` | Extract functions to api.py, fix reg lookup bug |
 | `aiedbg/aieshow.py` | Make render functions public |
 | `pyproject.toml` | Add mcp extras + aiedbg-mcp entry point |
-| `clients/aie_debug_attach.py` | Inline TCL, ANSI stripping, targets stdout parsing |
+| `clients/aie_debug_attach.py` | Inline TCL, ANSI stripping, targets stdout parsing, **farm SCP staging** |
+| `clients/farm_staging.py` | Automatic SCP of BOOT.BIN/ELF to farm host for XSDB paths |
