@@ -728,9 +728,9 @@ def resolve_console2_farm_host(args, boardname: str) -> tuple[str, str]:
 # ── File helpers ─────────────────────────────────────────────────────
 
 try:
-    from clients.farm_staging import prepare_xsdb_artifact
+    from clients.farm_staging import fetch_from_farm, prepare_xsdb_artifact
 except ImportError:
-    from farm_staging import prepare_xsdb_artifact
+    from farm_staging import fetch_from_farm, prepare_xsdb_artifact
 
 
 def copy_to_home(local_path, dest_name, farm_host=None, username=None):
@@ -2051,7 +2051,24 @@ def main():
     # ── Generate TCL script (targets only — no device program) ───────
     tcl_path = os.path.expanduser("~/aie_debug_deploy.tcl")
     targets_file = os.path.expanduser("~/aie_debug_targets.txt")
-    write_check_tcl(tcl_path, targets_file)
+    targets_file_xsdb = targets_file
+    if farm_host:
+        _user = (username or os.environ.get("USER", "") or "user").strip()
+        targets_file_xsdb = f"/tmp/aiedbg-{_user}/aie_debug_targets.txt"
+    write_check_tcl(tcl_path, targets_file_xsdb)
+    tcl_xsdb_path = tcl_path
+    if farm_host:
+        try:
+            tcl_xsdb_path = copy_to_home(
+                tcl_path, os.path.basename(tcl_path), farm_host, username
+            )
+        except Exception as exc:
+            print(
+                f"[WARN] Could not stage deploy TCL on {farm_host}: {exc} "
+                f"(will try {tcl_path})",
+                flush=True,
+            )
+            tcl_xsdb_path = tcl_path
 
     # ── Banner ───────────────────────────────────────────────────────
     if boot_bin_path and args.elf:
@@ -2637,29 +2654,11 @@ def main():
 
     child.logfile_read = sys.stdout
 
-    # ── Step 3: check board state via inline TCL ────────────────────────
-    # Send all commands as one line. XSDB echoes the line (including
-    # the markers) then executes it, printing them again as output.
-    # We expect ===TARGETS_END=== twice: first the echo, then the output.
-    print(f"\n[Step 3] Checking board state via TCL commands...")
-    tcl_inline = (
-        'puts "===CHECK_START==="; '
-        'conn; '
-        'after 5000; '
-        'puts "===TARGETS_BEGIN==="; '
-        'puts [targets]; '
-        'puts "===TARGETS_END==="'
-    )
-    child.sendline(tcl_inline)
-    # First match: the command echo
-    idx = child.expect([r'===TARGETS_END===', pexpect.TIMEOUT], timeout=30)
-    if idx == 0:
-        # Second match: the actual output
-        idx = child.expect([r'===TARGETS_END===', pexpect.TIMEOUT], timeout=180)
-    raw_output = child.before or ''
-    # Strip ANSI escape codes and carriage returns
-    full_output = re.sub(r'\x1b(\[[0-9;]*[A-Za-z]|M)', '', raw_output)
-    full_output = re.sub(r'\r', '', full_output)
+    # ── Step 3: check board state via TCL ─────────────────────────────
+    print(f"\n[Step 3] Checking board state via TCL script ({tcl_xsdb_path})...")
+    child.sendline(f"source {tcl_xsdb_path}")
+    idx = child.expect([r'===TARGETS_END===', pexpect.TIMEOUT], timeout=180)
+    full_output = child.before or ''
 
     if idx == 1:
         print(f"\n[ERROR] TCL script timed out after 180s.")
@@ -2692,25 +2691,16 @@ def main():
         )
         sys.exit(1)
 
-    print("\n[Step 3] Board status:")
-    # Parse targets from stdout (between markers) and also write to file for
-    # backward compatibility with downstream code that reads the targets file.
-    targets_text = ""
-    if "===TARGETS_BEGIN===" in full_output:
-        begin = full_output.index("===TARGETS_BEGIN===") + len("===TARGETS_BEGIN===")
-        end = full_output.index("===TARGETS_END===") if "===TARGETS_END===" in full_output else len(full_output)
-        targets_text = full_output[begin:end].strip()
-    if targets_text:
+    if farm_host and targets_file_xsdb != targets_file:
         try:
-            with open(targets_file, "w") as _tf:
-                _tf.write(targets_text)
-        except Exception:
-            pass
-    cores = parse_targets_file(targets_file) if os.path.exists(targets_file) else {}
-    if not cores and targets_text:
-        cores = _parse_targets_text(targets_text)
+            fetch_from_farm(targets_file_xsdb, targets_file, farm_host, username)
+        except Exception as exc:
+            print(f"[WARN] Could not fetch targets file from {farm_host}: {exc}", flush=True)
+
+    print("\n[Step 3] Board status:")
+    cores = parse_targets_file(targets_file)
     if not cores:
-        print("  (no targets parsed)")
+        print("  (no targets parsed from file)")
 
     running_apu, running_rpu = print_board_status(cores) if cores else ([], [])
     warn_if_a72_not_usable(cores)
@@ -2858,12 +2848,39 @@ def main():
     result = deploy_debug_server(config)
 
     if result.get("success"):
-        if xsdb_engine.isalive():
+        refresh_tcl_path = os.path.expanduser("~/aie_debug_targets_refresh.tcl")
+        refresh_tcl_ok = False
+        try:
+            write_targets_refresh_tcl(
+                refresh_tcl_path,
+                targets_file_xsdb if farm_host else targets_file,
+            )
+            refresh_tcl_ok = True
+        except OSError as exc:
+            print(
+                f"\n[Step 5b] [WARN] Could not write refresh TCL ({exc}); "
+                "skipping post-attach XSDB targets view.",
+                flush=True,
+            )
+        refresh_tcl_xsdb_path = refresh_tcl_path
+        if refresh_tcl_ok and farm_host:
+            try:
+                refresh_tcl_xsdb_path = copy_to_home(
+                    refresh_tcl_path,
+                    os.path.basename(refresh_tcl_path),
+                    farm_host,
+                    username,
+                )
+            except Exception as exc:
+                print(
+                    f"[Step 5b] [WARN] Could not stage refresh TCL on {farm_host}: {exc}",
+                    flush=True,
+                )
+                refresh_tcl_xsdb_path = refresh_tcl_path
+        if refresh_tcl_ok and xsdb_engine.isalive():
             print("\n[Step 5b] XSDB targets after debug-server attach...", flush=True)
             xsdb_engine.logfile_read = sys.stdout
-            xsdb_engine.sendline('puts "===TARGETS_BEGIN==="')
-            xsdb_engine.sendline('puts [targets]')
-            xsdb_engine.sendline('puts "===TARGETS_END==="')
+            xsdb_engine.sendline(f"source {refresh_tcl_xsdb_path}")
             idx = xsdb_engine.expect([r"===TARGETS_END===", pexpect.TIMEOUT], timeout=120)
             if idx != 0:
                 print(
@@ -2871,20 +2888,17 @@ def main():
                     flush=True,
                 )
             else:
-                refresh_raw = xsdb_engine.before or ''
-                refresh_clean = re.sub(r'\x1b\[[0-9;]*[A-Za-z]', '', refresh_raw)
-                refresh_clean = re.sub(r'\r', '', refresh_clean)
-                refresh_targets = ""
-                if "===TARGETS_BEGIN===" in refresh_clean:
-                    rb = refresh_clean.index("===TARGETS_BEGIN===") + len("===TARGETS_BEGIN===")
-                    refresh_targets = refresh_clean[rb:].strip()
-                if refresh_targets:
+                if farm_host and targets_file_xsdb != targets_file:
                     try:
-                        with open(targets_file, "w") as _tf:
-                            _tf.write(refresh_targets)
-                    except Exception:
-                        pass
-                cores_post = _parse_targets_text(refresh_targets) if refresh_targets else parse_targets_file(targets_file)
+                        fetch_from_farm(
+                            targets_file_xsdb, targets_file, farm_host, username
+                        )
+                    except Exception as exc:
+                        print(
+                            f"  [WARN] Could not fetch refreshed targets from {farm_host}: {exc}",
+                            flush=True,
+                        )
+                cores_post = parse_targets_file(targets_file)
                 print("\n[Step 5b] Board status:")
                 if cores_post:
                     print_board_status(cores_post)
@@ -2906,7 +2920,7 @@ def main():
                             )
                 else:
                     print("  (no targets parsed from file)", flush=True)
-        else:
+        elif refresh_tcl_ok:
             print("\n[Step 5b] [WARN] XSDB session closed; skipping post-attach targets view.", flush=True)
 
     print_deployment_summary(result)

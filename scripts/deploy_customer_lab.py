@@ -45,7 +45,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-
+from clients.farm_staging import prepare_xsdb_artifact
 
 def lookup_farm_host_for_board(board_type: str, boardname: str) -> str:
     """Return the farm hostname for ``boardname`` from ``cluster-ping BOARDTYPE`` (column 2), or ""."""
@@ -384,7 +384,7 @@ def _print_outcome(
         print(bar + "\n", file=sys.stderr)
 
 
-from clients.farm_staging import prepare_xsdb_artifact
+def cleanup_systest_session(child, board_prompt: str) -> None:
     if child is None:
         return
     try:

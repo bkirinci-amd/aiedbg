@@ -124,19 +124,19 @@ The MCP server (`aiedbg/mcp_server.py`) is a thin wrapper around the public Pyth
 ## Typical Debugging Workflow
 
 ```
-1. discover_boards()               → Find available boards
-2. reserve_board("vek280-4")       → Reserve via systest (background)
-3. deploy_board("vek280-4",        → Deploy firmware + debug server
+1. discover_boards(device_type="vek280") → Find available boards
+2. reserve_board("vek280-4")             → Reserve via systest (background)
+3. deploy_board("vek280-4",              → Deploy firmware + debug server
      boot_bin="...", customer_elf="...")
-4. device_status(host=..., port=15555) → Verify connection
-5. tile_list(device_type="vek280") → Get device geometry
-6. scan_cores(device_type="vek280")→ Survey all core states
-7. scan_dma(device_type="vek280")  → Check DMA channels
-8. reg_read(col=0, row=3,          → Read specific registers
+4. device_status(host=..., port=15555)   → Verify connection
+5. tile_list(device_type="vek280")       → Get device geometry
+6. scan_cores(device_type="vek280")      → Survey all core states
+7. scan_dma(device_type="vek280")        → Check DMA channels
+8. reg_read(col=0, row=3,                → Read specific registers
      addr="corestatus", device_type="vek385")
-9. callstack_show(col=0, row=3,    → Deep debugging
+9. callstack_show(col=0, row=3,          → Deep debugging
      work_dir="/path/to/artifacts")
-10. release_board()                → Done — power off, release
+10. release_board()                       → Done — power off, release
 ```
 
 ## Supported Devices
@@ -254,7 +254,7 @@ ssh-copy-id gomphus1      # for vek385 boards
 ssh muscaria18 echo ok
 ```
 
-Note: SSH only works while a board is reserved via systest. The `reserve_board` MCP tool handles this.
+Note: SSH only works while a board is reserved via systest. The `reserve_board` MCP tool handles this. The same keys are used for automatic SCP staging during deploy.
 
 ### Dependencies
 
@@ -272,21 +272,17 @@ pip install -e ".[mcp]"
 
 ### Deploy artifact staging (automatic)
 
-When you pass ``boot_bin`` / ``customer_elf`` paths (from a project tree, shared path, or
-``~/`` on your build machine), ``aiedbg-deploy`` **automatically SCPs** them to the farm
-host's ``~/`` before XSDB runs ``device program`` / ``dow``. No manual upload step is
-required beyond the one-time SSH key setup below.
+When you pass `boot_bin` / `customer_elf` paths (from a project tree, shared path, or `~/` on your build machine), `aiedbg-deploy` and `deploy_board` automatically SCP them to the farm host before XSDB runs `device program` / `dow`. No manual upload step is required beyond the one-time SSH key setup above.
 
-- Uses the **same SSH keys** as the rest of deploy (``BatchMode`` / ``ssh-copy-id``).
-- XSDB receives farm-visible paths such as ``/home/$USER/Vek280BOOT.BIN``.
-- Set ``AIEDBG_SKIP_STAGING=1`` to restore legacy local-``~/`` copy only (debugging).
+- Uses the **same SSH keys** as the rest of deploy (`BatchMode` / `ssh-copy-id`).
+- Remote staging tries `/scratch/staff/$USER/aiedbg-stage`, then `/tmp/aiedbg-$USER`, then `$HOME` on the farm host.
+- Override with `AIEDBG_FARM_STAGE_DIR`; set `AIEDBG_SKIP_STAGING=1` to skip farm SCP (debugging only).
 
-If staging fails, check: board reserved (``reserve_board`` / systest), ``ssh HOST echo ok``,
-and that the source BIN/ELF path exists on the machine running deploy.
+If staging fails, check: board reserved (`reserve_board` / systest), `ssh HOST echo ok`, and that the source BIN/ELF path exists on the machine running deploy.
 
 ### XSDB Targets Parsing
 
-The XSDB session injects ANSI escape codes that can interfere with output parsing. This PR includes fixes for ANSI stripping and inline TCL execution, but some edge cases with timing (hw_server startup delay) may still cause targets to appear late in the output.
+The XSDB session injects ANSI escape codes that can interfere with output parsing. Step 3 sources a TCL script on the farm host to list targets; allow a few seconds after hw_server start if targets look empty.
 
 ### MCP Tool Timeouts
 
@@ -305,5 +301,5 @@ The XSDB session injects ANSI escape codes that can interfere with output parsin
 | `aiedbg/__main__.py` | Extract functions to api.py, fix reg lookup bug |
 | `aiedbg/aieshow.py` | Make render functions public |
 | `pyproject.toml` | Add mcp extras + aiedbg-mcp entry point |
-| `clients/aie_debug_attach.py` | Inline TCL, ANSI stripping, targets stdout parsing, **farm SCP staging** |
+| `clients/aie_debug_attach.py` | ANSI stripping, targets parsing, farm SCP staging |
 | `clients/farm_staging.py` | Automatic SCP of BOOT.BIN/ELF to farm host for XSDB paths |
