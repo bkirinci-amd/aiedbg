@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "aiedbg": {
+      "command": "aiedbg-mcp",
+      "args": [],
+      "env": {
+        "AIEDBG_PROXY_HOST": "muscaria18",
+        "AIEDBG_PROXY_PORT": "15555",
+        "AIEDBG_NO_TIMEOUT": "1"
+      }
+    }
+  }
+}

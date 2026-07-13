@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "aiedbg"
-version = "0.1.0"
+version = "0.2.0"
 description = "AIE baremetal TCP debug: aiedbg CLI, lab clients, and attach automation"
 readme = "README.md"
 requires-python = ">=3.8"
@@ -37,12 +37,14 @@ Documentation = "http://gitenterprise.xilinx.com/SSW-SIP/aiedbg/blob/main/README
 
 [project.optional-dependencies]
 dev = ["pytest>=7.0", "black", "mypy", "flake8"]
+mcp = ["mcp>=1.0.0", "pyte>=0.8.0", "Pillow>=10.0.0"]
 
 [project.scripts]
 aiedbg = "aiedbg.__main__:main"
 aiedbg-deploy = "aiedbg.unified_deploy:main"
 aiedbg-setup = "aiedbg.setup_debug:main"
 aieshow = "aiedbg.aieshow:main"
+aiedbg-mcp = "aiedbg.mcp_server:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["aiedbg"]

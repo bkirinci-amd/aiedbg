@@ -727,14 +727,21 @@ def resolve_console2_farm_host(args, boardname: str) -> tuple[str, str]:
 
 # ── File helpers ─────────────────────────────────────────────────────
 
-def copy_to_home(local_path, dest_name):
-    """Copy a file to ~/ (NFS home, visible from all farm hosts)."""
-    home = os.path.expanduser("~")
-    dest = os.path.join(home, dest_name)
-    if os.path.abspath(local_path) != os.path.abspath(dest):
-        shutil.copy2(local_path, dest)
-        print(f"[Setup] {os.path.basename(local_path)} -> {dest}")
-    return dest
+try:
+    from clients.farm_staging import fetch_from_farm, prepare_xsdb_artifact
+except ImportError:
+    from farm_staging import fetch_from_farm, prepare_xsdb_artifact
+
+
+def copy_to_home(local_path, dest_name, farm_host=None, username=None):
+    """Prepare artifact path for XSDB (stage to farm host when farm_host is set)."""
+    return prepare_xsdb_artifact(
+        local_path,
+        dest_name,
+        farm_host,
+        username,
+        ensure_auth=ensure_ssh_key_auth,
+    )
 
 
 # ── Verification Functions for Dual-APU Integration Testing ─────────
@@ -1063,6 +1070,36 @@ def parse_targets_file(targets_file):
     return cores
 
 
+
+
+def _parse_targets_text(text):
+    """Parse XSDB 'targets' output from a string (same logic as parse_targets_file)."""
+    cores = []
+    for line in text.splitlines():
+        m = re.match(r'^\s*(\d+)\s*\*?\s*(.+)$', line)
+        if not m:
+            continue
+        num, label = int(m.group(1)), m.group(2).strip()
+        state = "Unknown"
+        for s in ("Running", "Stopped", "Halted", "Power On Reset",
+                  "Lock Step Mode", "No Power", "Sleeping"):
+            if s in label:
+                state = s
+                break
+        if state == "Unknown" and "isolation" in label.lower():
+            state = "Isolated"
+        core_type = "other"
+        if any(x in label for x in ('Cortex-A72', 'Cortex-A53', 'Cortex-A78')):
+            core_type = "apu"
+        elif any(x in label for x in ('Cortex-R5', 'Cortex-R52')):
+            core_type = "rpu"
+        mi = re.search(r'#\s*(\d+)', label)
+        core_index = int(mi.group(1)) if mi else None
+        cores.append({
+            'id': num, 'label': label, 'state': state,
+            'type': core_type, 'core_index': core_index,
+        })
+    return cores
 
 
 def print_board_status(cores):
@@ -1923,11 +1960,6 @@ def main():
     # Determine board-specific XSDB targets
     boot_target, elf_target = get_xsdb_targets(args.board_type, boardname)
 
-    # Copy client to NFS home (needed for SSH-based probes)
-    client_src = os.path.join(repo_root, "clients/resnet_binary_client.py")
-    if os.path.exists(client_src):
-        copy_to_home(client_src, "resnet_binary_client.py")
-
     # ── Mode 1: check-only ───────────────────────────────────────────
     if args.check_only:
         if not farm_host:
@@ -1976,7 +2008,17 @@ def main():
     if farm_host:
         args.farm_host = farm_host
 
-    # ── Validate ELF + copy to ~/ (attach-only, or combined BOOT+customer+--elf) ─
+    # Stage resnet_binary_client.py to farm (needed for SSH-based TCP probes on farm host).
+    client_src = os.path.join(repo_root, "clients/resnet_binary_client.py")
+    if os.path.exists(client_src) and farm_host:
+        try:
+            copy_to_home(client_src, "resnet_binary_client.py", farm_host, username)
+        except Exception as exc:
+            print(f"[WARN] Could not stage resnet_binary_client.py to {farm_host}: {exc}", flush=True)
+    elif os.path.exists(client_src):
+        copy_to_home(client_src, "resnet_binary_client.py", None, username)
+
+    # ── Validate ELF + stage for XSDB (attach-only, or combined BOOT+customer+--elf) ─
     elf_xsdb_path = None
     if args.elf:
         elf_local = os.path.abspath(os.path.expanduser(args.elf))
@@ -1984,9 +2026,9 @@ def main():
             print(f"Error: ELF file not found: {elf_local}")
             sys.exit(1)
         elf_basename = os.path.basename(elf_local)
-        elf_xsdb_path = copy_to_home(elf_local, elf_basename)
+        elf_xsdb_path = copy_to_home(elf_local, elf_basename, farm_host, username)
 
-    # ── Validate + copy boot-bin and customer-elf if provided ────────
+    # ── Validate + stage boot-bin and customer-elf if provided ───────
     boot_bin_path = None
     customer_elf_path = None
     if args.boot_bin:
@@ -1994,18 +2036,39 @@ def main():
         if not os.path.exists(boot_bin_local):
             print(f"Error: BOOT.BIN not found: {boot_bin_local}")
             sys.exit(1)
-        boot_bin_path = copy_to_home(boot_bin_local, os.path.basename(boot_bin_local))
+        boot_bin_path = copy_to_home(
+            boot_bin_local, os.path.basename(boot_bin_local), farm_host, username
+        )
     if args.customer_elf:
         cust_elf_local = os.path.abspath(os.path.expanduser(args.customer_elf))
         if not os.path.exists(cust_elf_local):
             print(f"Error: Customer ELF not found: {cust_elf_local}")
             sys.exit(1)
-        customer_elf_path = copy_to_home(cust_elf_local, os.path.basename(cust_elf_local))
+        customer_elf_path = copy_to_home(
+            cust_elf_local, os.path.basename(cust_elf_local), farm_host, username
+        )
 
     # ── Generate TCL script (targets only — no device program) ───────
     tcl_path = os.path.expanduser("~/aie_debug_deploy.tcl")
     targets_file = os.path.expanduser("~/aie_debug_targets.txt")
-    write_check_tcl(tcl_path, targets_file)
+    targets_file_xsdb = targets_file
+    if farm_host:
+        _user = (username or os.environ.get("USER", "") or "user").strip()
+        targets_file_xsdb = f"/tmp/aiedbg-{_user}/aie_debug_targets.txt"
+    write_check_tcl(tcl_path, targets_file_xsdb)
+    tcl_xsdb_path = tcl_path
+    if farm_host:
+        try:
+            tcl_xsdb_path = copy_to_home(
+                tcl_path, os.path.basename(tcl_path), farm_host, username
+            )
+        except Exception as exc:
+            print(
+                f"[WARN] Could not stage deploy TCL on {farm_host}: {exc} "
+                f"(will try {tcl_path})",
+                flush=True,
+            )
+            tcl_xsdb_path = tcl_path
 
     # ── Banner ───────────────────────────────────────────────────────
     if boot_bin_path and args.elf:
@@ -2592,8 +2655,8 @@ def main():
     child.logfile_read = sys.stdout
 
     # ── Step 3: check board state via TCL ─────────────────────────────
-    print(f"\n[Step 3] Checking board state via TCL script ({tcl_path})...")
-    child.sendline(f"source {tcl_path}")
+    print(f"\n[Step 3] Checking board state via TCL script ({tcl_xsdb_path})...")
+    child.sendline(f"source {tcl_xsdb_path}")
     idx = child.expect([r'===TARGETS_END===', pexpect.TIMEOUT], timeout=180)
     full_output = child.before or ''
 
@@ -2627,6 +2690,12 @@ def main():
             child, board_prompt, boardname, repo_root, farm_ssh_primary=farm_ssh_primary_session
         )
         sys.exit(1)
+
+    if farm_host and targets_file_xsdb != targets_file:
+        try:
+            fetch_from_farm(targets_file_xsdb, targets_file, farm_host, username)
+        except Exception as exc:
+            print(f"[WARN] Could not fetch targets file from {farm_host}: {exc}", flush=True)
 
     print("\n[Step 3] Board status:")
     cores = parse_targets_file(targets_file)
@@ -2782,7 +2851,10 @@ def main():
         refresh_tcl_path = os.path.expanduser("~/aie_debug_targets_refresh.tcl")
         refresh_tcl_ok = False
         try:
-            write_targets_refresh_tcl(refresh_tcl_path, targets_file)
+            write_targets_refresh_tcl(
+                refresh_tcl_path,
+                targets_file_xsdb if farm_host else targets_file,
+            )
             refresh_tcl_ok = True
         except OSError as exc:
             print(
@@ -2790,10 +2862,25 @@ def main():
                 "skipping post-attach XSDB targets view.",
                 flush=True,
             )
+        refresh_tcl_xsdb_path = refresh_tcl_path
+        if refresh_tcl_ok and farm_host:
+            try:
+                refresh_tcl_xsdb_path = copy_to_home(
+                    refresh_tcl_path,
+                    os.path.basename(refresh_tcl_path),
+                    farm_host,
+                    username,
+                )
+            except Exception as exc:
+                print(
+                    f"[Step 5b] [WARN] Could not stage refresh TCL on {farm_host}: {exc}",
+                    flush=True,
+                )
+                refresh_tcl_xsdb_path = refresh_tcl_path
         if refresh_tcl_ok and xsdb_engine.isalive():
             print("\n[Step 5b] XSDB targets after debug-server attach...", flush=True)
             xsdb_engine.logfile_read = sys.stdout
-            xsdb_engine.sendline(f"source {refresh_tcl_path}")
+            xsdb_engine.sendline(f"source {refresh_tcl_xsdb_path}")
             idx = xsdb_engine.expect([r"===TARGETS_END===", pexpect.TIMEOUT], timeout=120)
             if idx != 0:
                 print(
@@ -2801,6 +2888,16 @@ def main():
                     flush=True,
                 )
             else:
+                if farm_host and targets_file_xsdb != targets_file:
+                    try:
+                        fetch_from_farm(
+                            targets_file_xsdb, targets_file, farm_host, username
+                        )
+                    except Exception as exc:
+                        print(
+                            f"  [WARN] Could not fetch refreshed targets from {farm_host}: {exc}",
+                            flush=True,
+                        )
                 cores_post = parse_targets_file(targets_file)
                 print("\n[Step 5b] Board status:")
                 if cores_post:

@@ -28,6 +28,7 @@ import socket
 import subprocess
 import sys
 
+from aiedbg import api as _api
 from aiedbg.baremetal import (
     DeviceInfo,
     ProtocolError,
@@ -95,55 +96,11 @@ def _int0(s: str) -> int:
 
 
 def _resolve_register_address(col: int, row: int, addr_or_name: str, device_type: str | None) -> tuple[int, str | None]:
-    """Resolve register address from numeric value or name.
-
-    Args:
-        col: Tile column
-        row: Tile row
-        addr_or_name: Either hex/decimal address string or register name
-        device_type: Device type for named register lookup
-
-    Returns:
-        tuple of (resolved_address, event_decode_module_type)
-        event_decode_module_type is None for numeric addresses
-    """
-    # Try to parse as numeric address first
+    """Resolve register address from numeric value or name. Delegates to api module."""
     try:
-        addr = int(addr_or_name, 0)
-        return addr, None
-    except ValueError:
-        pass
-
-    # Handle named register lookup
-    if not device_type:
-        raise ValueError("Device type required for named register lookup (use -d/--device)")
-
-    from aiedbg.device_config import DEVICE_CONFIGS
-    cfg = DEVICE_CONFIGS.get(device_type)
-    if cfg is None or cfg.get("reg_dir") is None:
-        raise ValueError(f"Device {device_type} has no register definitions; use a device with reg_dir (e.g. vek385, pal)")
-
-    from aiedbg.regaddr import faddr
-    try:
-        result = faddr(device_type, col, row, addr_or_name)
-        if result is None:
-            raise ValueError(f"No register matches found for '{addr_or_name}' in tile ({col},{row})")
-
-        # Determine module type for event decoding
-        module_name = result["module"].lower()
-        if "memory" in module_name:
-            event_decode_type = "coremem"
-        elif "core" in module_name:
-            event_decode_type = "core"
-        elif "shim" in module_name:
-            event_decode_type = "shim"
-        else:
-            event_decode_type = None
-
-        return int(result["offset"], 16), event_decode_type
-
-    except Exception as e:
-        raise ValueError(f"Named register lookup failed: {e}")
+        return _api.resolve_register_address(col, row, addr_or_name, device_type)
+    except _api.RegisterNotFoundError as e:
+        raise ValueError(str(e)) from e
 
 
 def _add_host_port(p: argparse.ArgumentParser) -> None:
@@ -153,76 +110,13 @@ def _add_host_port(p: argparse.ArgumentParser) -> None:
 
 
 def _auto_discover_board(*, silent: bool = False) -> tuple[str, str, int] | None:
-    """Auto-discover active board and farm host using cluster-ping for all device types.
-
-    Args:
-        silent: If True, don't print discovery messages
-
-    Returns:
-        tuple[device_type, farm_host, port] or None if no board found
-    """
-    from aiedbg.device_config import DEVICE_CONFIGS
-
-    # Try all supported device types
-    for device_type in DEVICE_CONFIGS.keys():
-        try:
-            cluster_cmd = ["/proj/systest/bin/cluster-ping", device_type]
-            result = subprocess.run(cluster_cmd, capture_output=True, text=True, timeout=10)
-
-            if result.returncode != 0:
-                continue  # Try next device type
-
-            # Parse cluster-ping output to find boards with active users
-            current_user = os.getenv('USER', 'unknown')
-            user_boards = []     # Boards currently in use by current user
-            recent_boards = []   # Boards recently used by current user (muscaria18 farm host)
-            available_boards = []  # Available boards
-
-            for line in result.stdout.splitlines():
-                line = line.strip()
-                if not line or 'hostname' in line or device_type not in line:
-                    continue  # Skip header and empty lines
-
-                parts = line.split()
-                if len(parts) >= 3:
-                    board_name = parts[0]  # e.g., vek385-2, vek280-4
-                    farm_host = parts[1]   # e.g., muscaria18
-                    status_info = ' '.join(parts[2:])  # Everything after farm host
-
-                    # Priority 1: Boards currently in use by current user
-                    if current_user in status_info:
-                        user_boards.append((board_name, farm_host))
-                    # Priority 2: Boards on muscaria18 (where you've been working)
-                    elif 'muscaria18' in farm_host and 'ok' in status_info:
-                        recent_boards.append((board_name, farm_host))
-                    # Priority 3: Other available boards
-                    elif 'ok' in status_info:
-                        available_boards.append((board_name, farm_host))
-
-            # Try boards in priority order for this device type
-            all_candidates = user_boards + recent_boards + available_boards
-
-            # Try candidates in priority order
-            for board_name, farm_host in all_candidates:
-                if _test_proxy_connection(farm_host, 15555):
-                    if not silent:
-                        print(f"Auto-discovered active board: {board_name} on {farm_host}:15555")
-                    return device_type, farm_host, 15555
-
-        except (subprocess.TimeoutExpired, FileNotFoundError, Exception):
-            continue  # Try next device type
-
-    return None  # No boards found for any device type
+    """Auto-discover active board and farm host. Delegates to api module."""
+    return _api.auto_discover_board(silent=silent)
 
 
 def _test_proxy_connection(host: str, port: int, timeout: float = 2.0) -> bool:
-    """Test if proxy port is responding on farm host."""
-    try:
-        sock = socket.create_connection((host, port), timeout=timeout)
-        sock.close()
-        return True
-    except (socket.error, OSError):
-        return False
+    """Test if proxy port is responding on farm host. Delegates to api module."""
+    return _api.test_proxy_connection(host, port, timeout=timeout)
 
 
 def _parse_xsdb_target(target: str) -> tuple[str, int]:
@@ -241,32 +135,14 @@ def _parse_xsdb_target(target: str) -> tuple[str, int]:
 
 def _resolve_endpoint(args: argparse.Namespace) -> tuple[str, str, int]:
     """Return ``(scheme, host, port)`` where *scheme* is ``"baremetal"`` or ``"xsdb"``."""
-    target = args.target or os.environ.get("AIEDBG_TARGET")
-    if target:
-        target = target.strip()
-        if target.lower().startswith("xsdb://"):
-            host, port = _parse_xsdb_target(target)
-            return "xsdb", host, port
-        host, port = parse_baremetal_target(target)
-        return "baremetal", host, port
-    if getattr(args, "host", None):
-        return "baremetal", args.host, int(args.port)
-
-    # Environment variables (explicit proxy configuration)
-    proxy_host = os.environ.get('AIEDBG_PROXY_HOST')
-    if proxy_host:
-        port = int(os.environ.get('AIEDBG_PROXY_PORT', '15555'))
-        print(f"Using proxy: {proxy_host}:{port}")
-        return "baremetal", proxy_host, port
-
-    # For main CLI: find proxy connection silently (no auto-discovery messages)
-    discovered = _auto_discover_board(silent=True)
-    if discovered:
-        device_type, farm_host, port = discovered
-        return "baremetal", farm_host, port
-
-    # Default fallback - direct board connection
-    raise ConnectionError("No proxy connection available. Run aiedbg-setup first or use -t TARGET.")
+    try:
+        return _api.resolve_endpoint(
+            target=args.target,
+            host=getattr(args, "host", None),
+            port=getattr(args, "port", 5555),
+        )
+    except _api.DeviceNotFoundError as e:
+        raise ConnectionError(str(e)) from e
 
 
 def _cmd_tile_list(info: DeviceInfo, tiles: list[dict], *, as_json: bool, backend_name: str = "baremetal") -> None:
@@ -1123,6 +999,7 @@ Status Indicators:
         if hasattr(args, 'device_type') and args.device_type and not device_type:
             device_type, board_name = parse_device_spec(str(args.device_type))
         args.board_name = board_name
+        args.device_type = device_type
     except ValueError as e:
         print(f"aiedbg: {e}", file=sys.stderr)
         return 2
