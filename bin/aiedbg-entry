@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Run an aiedbg console script from this checkout, without installing it.
+
+Every other file in this directory is a symlink to this one, named after a
+``[project.scripts]`` entry in ../pyproject.toml; the invoked name selects the
+entry point, so the table here can never drift from the packaged one. Put this
+directory on PATH (AIEHLC's script/aiehlc.sh does) and ``aiedbg``, ``aiedbg-ui``,
+``aiegdb`` ... resolve to this tree even when a different clone is pip-installed.
+"""
+
+import importlib
+import os
+import re
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+SRC = os.path.join(ROOT, "src")
+
+
+def scripts():
+    with open(os.path.join(ROOT, "pyproject.toml")) as f:
+        text = f.read()
+    m = re.search(r"^\[project\.scripts\]\n(.*?)(?=^\[)", text, re.S | re.M)
+    return dict(re.findall(r'^([\w.-]+)\s*=\s*"([\w.]+:\w+)"', m.group(1), re.M)) if m else {}
+
+
+def main():
+    name = os.path.basename(sys.argv[0])
+    entry = scripts().get(name)
+    if entry is None:
+        sys.stderr.write("aiedbg-entry: '%s' is not a [project.scripts] entry in %s\n"
+                         % (name, os.path.join(ROOT, "pyproject.toml")))
+        return 2
+    sys.path.insert(0, SRC)
+    # Child processes (runners, MCP servers, python3 -m ...) import the same tree.
+    pp = os.environ.get("PYTHONPATH", "")
+    if SRC not in pp.split(os.pathsep):
+        os.environ["PYTHONPATH"] = SRC + (os.pathsep + pp if pp else "")
+    module, func = entry.split(":")
+    return getattr(importlib.import_module(module), func)()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -8,7 +8,37 @@ version = "0.2.0"
 description = "AIE baremetal TCP debug: aiedbg CLI, lab clients, and attach automation"
 readme = "README.md"
 requires-python = ">=3.8"
-dependencies = ["pexpect>=4.8"]
+# Everything the package can do ships in the base install: `pip install .` gives
+# you the CLI, the deploy automation, the schedule debug UI, and the MCP servers.
+# There is no feature-bearing extra to remember.
+#
+# click and psutil are imported at module scope by aiedbg.callstack (whose
+# __init__ pulls in its click-based CLIs eagerly), so `aiedbg callstack` cannot
+# work without them; pexpect drives the JTAG/SSH automation in aiedbg.deploy.
+# pygments/matplotlib back the debug UI source viewer and timeline PNG;
+# pyte/Pillow back the ANSI-grid screenshot in api.capture_grid_screenshot.
+#
+# The mcp marker is a hard constraint, not a preference: the MCP SDK has never
+# published a release supporting Python < 3.10, so an unconditional requirement
+# would make `pip install .` fail outright on the 3.8/3.9 interpreters this
+# project still claims. With the marker those interpreters get every other
+# feature and the MCP servers alone degrade with a clear error.
+#
+# mcp is pinned below 2.0: all three MCP servers (aiedbg.mcp.server,
+# aiedbg.debugui.aiemcp, aiedbg.debugui.debug_ui_mcp) use the v1 API, where the
+# server class is `mcp.server.fastmcp.FastMCP`. mcp 2.x renamed it to
+# `mcp.server.mcpserver.MCPServer` and changed other APIs, so an unpinned
+# install silently produces MCP servers that cannot start.
+dependencies = [
+    "pexpect>=4.8",
+    "click>=8.0",
+    "psutil>=5.9",
+    "pygments>=2.14",
+    "matplotlib>=3.5",
+    "pyte>=0.8.0",
+    "Pillow>=10.0.0",
+    "mcp>=1.0.0,<2; python_version >= '3.10'",
+]
 license = {text = "Proprietary"}
 authors = [
     {name = "Xilinx AI Engine Team", email = "aie-support@xilinx.com"},
@@ -30,24 +60,54 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "http://gitenterprise.xilinx.com/SSW-SIP/aiedbg"
-Repository = "http://gitenterprise.xilinx.com/SSW-SIP/aiedbg.git"
-Documentation = "http://gitenterprise.xilinx.com/SSW-SIP/aiedbg/blob/main/README.md"
-"Bug Reports" = "http://gitenterprise.xilinx.com/SSW-SIP/aiedbg/issues"
+Homepage = "https://github.com/bkirinci-amd/aiedbg"
+Repository = "https://github.com/bkirinci-amd/aiedbg.git"
+Documentation = "https://github.com/bkirinci-amd/aiedbg/blob/main/README.md"
+"Bug Reports" = "https://github.com/bkirinci-amd/aiedbg/issues"
 
 [project.optional-dependencies]
+# Test and lint tooling only. This is the one extra left, because it installs
+# nothing the package itself uses at runtime.
 dev = ["pytest>=7.0", "black", "mypy", "flake8"]
-mcp = ["mcp>=1.0.0", "pyte>=0.8.0", "Pillow>=10.0.0"]
+# Retained as empty aliases so the documented `pip install ".[ui,mcp]"` keeps
+# working from existing scripts, shell history, and older docs. Their contents
+# moved into the base dependencies above; pip resolves an unknown extra with a
+# warning, so dropping these outright would make those commands look broken.
+ui = []
+mcp = []
 
 [project.scripts]
-aiedbg = "aiedbg.__main__:main"
-aiedbg-deploy = "aiedbg.unified_deploy:main"
-aiedbg-setup = "aiedbg.setup_debug:main"
-aieshow = "aiedbg.aieshow:main"
-aiedbg-mcp = "aiedbg.mcp_server:main"
+aiedbg = "aiedbg.cli.main:main"
+aiedbg-config = "aiedbg.cli.config:main"
+aiedbg-deploy = "aiedbg.deploy.unified:main"
+# Deploys a board (proxy + debug server). Distinct from aiedbg-config, which only
+# writes the local env template.
+aiedbg-setup = "aiedbg.deploy.board_setup:main"
+aieshow = "aiedbg.cli.show:main"
+aiedbg-mcp = "aiedbg.mcp.server:main"
+# Debug UI convenience entry points. The producer hooks run the modules directly
+# from a checkout (python -m aiedbg.debugui.<mod>) and do not require install.
+aiedbg-ui = "aiedbg.debugui.schedule_debug_server:main"
+aiedbg-view = "aiedbg.debugui.schedule_view:main"
+aiegdb = "aiedbg.debugui.aiegdb:main"
+# Contract checks (A without a device; B, P and the stall walk from a target or a snapshot).
+aiedbg-check = "aiedbg.debugui.contracts:main"
+# Dump a running (hung) board's registers + tile memories to a replayable directory.
+aiedbg-boarddump = "aiedbg.debugui.boarddump:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["aiedbg"]
+packages = ["src/aiedbg"]
+# Non-Python data that must ship with the package: the register/event JSON, the
+# embedded LLM skills, and the copied board runners. Listed as artifacts so they
+# are included even when untracked by VCS.
+artifacts = [
+    "src/aiedbg/device/data/**",
+    "src/aiedbg/debugui/assets/*",
+    "src/aiedbg/skills/**",
+    "src/aiedbg/debugui/runners/*.py",
+    "src/aiedbg/debugui/README.md",
+    "src/aiedbg/deploy/proxy/*.c",
+]
 exclude = [
     "*.pyc",
     "__pycache__/",
@@ -56,29 +116,14 @@ exclude = [
     ".pytest_cache/",
 ]
 
-# Ship farm deploy + attach next to site-packages/ so aiedbg-deploy and repo_root layout work.
-[tool.hatch.build.targets.wheel.force-include]
-"scripts/lab_deploy_cli.py" = "scripts/lab_deploy_cli.py"
-"scripts/deploy_customer_lab.py" = "scripts/deploy_customer_lab.py"
-"clients/aie_debug_attach.py" = "clients/aie_debug_attach.py"
-"clients/resnet_binary_client.py" = "clients/resnet_binary_client.py"
-# C/Python TCP forwarders (farm proxy); not under ``aiedbg/`` package dir — ship explicitly.
-"proxy/__init__.py" = "proxy/__init__.py"
-"proxy/proxy.c" = "proxy/proxy.c"
-# Device register JSON definitions
-"device/aie2ps" = "device/aie2ps"
-
 [tool.hatch.build.targets.sdist]
 include = [
-    "aiedbg/",
-    "device/",
-    "scripts/",
-    "clients/",
-    "proxy/",
+    "src/",
     "release/",
+    "tests/",
+    "tools/",
     "pyproject.toml",
     "README.md",
-    "README.full.md",
     "CLAUDE.md",
 ]
 exclude = [
@@ -88,14 +133,12 @@ exclude = [
     ".git/",
     ".pytest_cache/",
     "docs/",
-    "example/",
-    "tests/",
 ]
 
 [tool.pytest.ini_options]
-pythonpath = [
-    "."
-]
+# src layout: the package is importable without being installed.
+pythonpath = ["src"]
+testpaths = ["tests"]
 markers = [
     "integration: end-to-end integration tests",
 ]

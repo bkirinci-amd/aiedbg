@@ -1,0 +1,6 @@
+{
+  "name": "aiedbg-skills",
+  "description": "AIE hardware debugging knowledge shared by Cursor, Claude Code, and the embedded debug UI assistant: board register maps, the aiedbg CLI, and how the debug UI is built",
+  "version": "0.1.0",
+  "author": {"name": "AMD"}
+}

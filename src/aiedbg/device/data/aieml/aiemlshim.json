@@ -1,0 +1,1802 @@
+{
+ "file": "generated from aie-rt params header",
+ "total_registers": 446,
+ "modules": [
+  {
+   "module_name": "aieml_noc_module",
+   "register_count": 181,
+   "registers": [
+    {
+     "register_name": "lock0_value",
+     "register_address": "0x00014000"
+    },
+    {
+     "register_name": "lock1_value",
+     "register_address": "0x00014010"
+    },
+    {
+     "register_name": "lock2_value",
+     "register_address": "0x00014020"
+    },
+    {
+     "register_name": "lock3_value",
+     "register_address": "0x00014030"
+    },
+    {
+     "register_name": "lock4_value",
+     "register_address": "0x00014040"
+    },
+    {
+     "register_name": "lock5_value",
+     "register_address": "0x00014050"
+    },
+    {
+     "register_name": "lock6_value",
+     "register_address": "0x00014060"
+    },
+    {
+     "register_name": "lock7_value",
+     "register_address": "0x00014070"
+    },
+    {
+     "register_name": "lock8_value",
+     "register_address": "0x00014080"
+    },
+    {
+     "register_name": "lock9_value",
+     "register_address": "0x00014090"
+    },
+    {
+     "register_name": "lock10_value",
+     "register_address": "0x000140A0"
+    },
+    {
+     "register_name": "lock11_value",
+     "register_address": "0x000140B0"
+    },
+    {
+     "register_name": "lock12_value",
+     "register_address": "0x000140C0"
+    },
+    {
+     "register_name": "lock13_value",
+     "register_address": "0x000140D0"
+    },
+    {
+     "register_name": "lock14_value",
+     "register_address": "0x000140E0"
+    },
+    {
+     "register_name": "lock15_value",
+     "register_address": "0x000140F0"
+    },
+    {
+     "register_name": "locks_event_selection_0",
+     "register_address": "0x00014100"
+    },
+    {
+     "register_name": "locks_event_selection_1",
+     "register_address": "0x00014104"
+    },
+    {
+     "register_name": "locks_event_selection_2",
+     "register_address": "0x00014108"
+    },
+    {
+     "register_name": "locks_event_selection_3",
+     "register_address": "0x0001410C"
+    },
+    {
+     "register_name": "locks_event_selection_4",
+     "register_address": "0x00014110"
+    },
+    {
+     "register_name": "locks_event_selection_5",
+     "register_address": "0x00014114"
+    },
+    {
+     "register_name": "locks_overflow",
+     "register_address": "0x00014120"
+    },
+    {
+     "register_name": "locks_underflow",
+     "register_address": "0x00014128"
+    },
+    {
+     "register_name": "interrupt_controller_2nd_level_enable",
+     "register_address": "0x00015004"
+    },
+    {
+     "register_name": "interrupt_controller_2nd_level_disable",
+     "register_address": "0x00015008"
+    },
+    {
+     "register_name": "interrupt_controller_2nd_level_status",
+     "register_address": "0x0001500C"
+    },
+    {
+     "register_name": "interrupt_controller_2nd_level_interrupt",
+     "register_address": "0x00015010"
+    },
+    {
+     "register_name": "spare_reg",
+     "register_address": "0x00016000"
+    },
+    {
+     "register_name": "dma_bd0_0",
+     "register_address": "0x0001D000"
+    },
+    {
+     "register_name": "dma_bd0_1",
+     "register_address": "0x0001D004"
+    },
+    {
+     "register_name": "dma_bd0_2",
+     "register_address": "0x0001D008"
+    },
+    {
+     "register_name": "dma_bd0_3",
+     "register_address": "0x0001D00C"
+    },
+    {
+     "register_name": "dma_bd0_4",
+     "register_address": "0x0001D010"
+    },
+    {
+     "register_name": "dma_bd0_5",
+     "register_address": "0x0001D014"
+    },
+    {
+     "register_name": "dma_bd0_6",
+     "register_address": "0x0001D018"
+    },
+    {
+     "register_name": "dma_bd0_7",
+     "register_address": "0x0001D01C"
+    },
+    {
+     "register_name": "dma_bd1_0",
+     "register_address": "0x0001D020"
+    },
+    {
+     "register_name": "dma_bd1_1",
+     "register_address": "0x0001D024"
+    },
+    {
+     "register_name": "dma_bd1_2",
+     "register_address": "0x0001D028"
+    },
+    {
+     "register_name": "dma_bd1_3",
+     "register_address": "0x0001D02C"
+    },
+    {
+     "register_name": "dma_bd1_4",
+     "register_address": "0x0001D030"
+    },
+    {
+     "register_name": "dma_bd1_5",
+     "register_address": "0x0001D034"
+    },
+    {
+     "register_name": "dma_bd1_6",
+     "register_address": "0x0001D038"
+    },
+    {
+     "register_name": "dma_bd1_7",
+     "register_address": "0x0001D03C"
+    },
+    {
+     "register_name": "dma_bd2_0",
+     "register_address": "0x0001D040"
+    },
+    {
+     "register_name": "dma_bd2_1",
+     "register_address": "0x0001D044"
+    },
+    {
+     "register_name": "dma_bd2_2",
+     "register_address": "0x0001D048"
+    },
+    {
+     "register_name": "dma_bd2_3",
+     "register_address": "0x0001D04C"
+    },
+    {
+     "register_name": "dma_bd2_4",
+     "register_address": "0x0001D050"
+    },
+    {
+     "register_name": "dma_bd2_5",
+     "register_address": "0x0001D054"
+    },
+    {
+     "register_name": "dma_bd2_6",
+     "register_address": "0x0001D058"
+    },
+    {
+     "register_name": "dma_bd2_7",
+     "register_address": "0x0001D05C"
+    },
+    {
+     "register_name": "dma_bd3_0",
+     "register_address": "0x0001D060"
+    },
+    {
+     "register_name": "dma_bd3_1",
+     "register_address": "0x0001D064"
+    },
+    {
+     "register_name": "dma_bd3_2",
+     "register_address": "0x0001D068"
+    },
+    {
+     "register_name": "dma_bd3_3",
+     "register_address": "0x0001D06C"
+    },
+    {
+     "register_name": "dma_bd3_4",
+     "register_address": "0x0001D070"
+    },
+    {
+     "register_name": "dma_bd3_5",
+     "register_address": "0x0001D074"
+    },
+    {
+     "register_name": "dma_bd3_6",
+     "register_address": "0x0001D078"
+    },
+    {
+     "register_name": "dma_bd3_7",
+     "register_address": "0x0001D07C"
+    },
+    {
+     "register_name": "dma_bd4_0",
+     "register_address": "0x0001D080"
+    },
+    {
+     "register_name": "dma_bd4_1",
+     "register_address": "0x0001D084"
+    },
+    {
+     "register_name": "dma_bd4_2",
+     "register_address": "0x0001D088"
+    },
+    {
+     "register_name": "dma_bd4_3",
+     "register_address": "0x0001D08C"
+    },
+    {
+     "register_name": "dma_bd4_4",
+     "register_address": "0x0001D090"
+    },
+    {
+     "register_name": "dma_bd4_5",
+     "register_address": "0x0001D094"
+    },
+    {
+     "register_name": "dma_bd4_6",
+     "register_address": "0x0001D098"
+    },
+    {
+     "register_name": "dma_bd4_7",
+     "register_address": "0x0001D09C"
+    },
+    {
+     "register_name": "dma_bd5_0",
+     "register_address": "0x0001D0A0"
+    },
+    {
+     "register_name": "dma_bd5_1",
+     "register_address": "0x0001D0A4"
+    },
+    {
+     "register_name": "dma_bd5_2",
+     "register_address": "0x0001D0A8"
+    },
+    {
+     "register_name": "dma_bd5_3",
+     "register_address": "0x0001D0AC"
+    },
+    {
+     "register_name": "dma_bd5_4",
+     "register_address": "0x0001D0B0"
+    },
+    {
+     "register_name": "dma_bd5_5",
+     "register_address": "0x0001D0B4"
+    },
+    {
+     "register_name": "dma_bd5_6",
+     "register_address": "0x0001D0B8"
+    },
+    {
+     "register_name": "dma_bd5_7",
+     "register_address": "0x0001D0BC"
+    },
+    {
+     "register_name": "dma_bd6_0",
+     "register_address": "0x0001D0C0"
+    },
+    {
+     "register_name": "dma_bd6_1",
+     "register_address": "0x0001D0C4"
+    },
+    {
+     "register_name": "dma_bd6_2",
+     "register_address": "0x0001D0C8"
+    },
+    {
+     "register_name": "dma_bd6_3",
+     "register_address": "0x0001D0CC"
+    },
+    {
+     "register_name": "dma_bd6_4",
+     "register_address": "0x0001D0D0"
+    },
+    {
+     "register_name": "dma_bd6_5",
+     "register_address": "0x0001D0D4"
+    },
+    {
+     "register_name": "dma_bd6_6",
+     "register_address": "0x0001D0D8"
+    },
+    {
+     "register_name": "dma_bd6_7",
+     "register_address": "0x0001D0DC"
+    },
+    {
+     "register_name": "dma_bd7_0",
+     "register_address": "0x0001D0E0"
+    },
+    {
+     "register_name": "dma_bd7_1",
+     "register_address": "0x0001D0E4"
+    },
+    {
+     "register_name": "dma_bd7_2",
+     "register_address": "0x0001D0E8"
+    },
+    {
+     "register_name": "dma_bd7_3",
+     "register_address": "0x0001D0EC"
+    },
+    {
+     "register_name": "dma_bd7_4",
+     "register_address": "0x0001D0F0"
+    },
+    {
+     "register_name": "dma_bd7_5",
+     "register_address": "0x0001D0F4"
+    },
+    {
+     "register_name": "dma_bd7_6",
+     "register_address": "0x0001D0F8"
+    },
+    {
+     "register_name": "dma_bd7_7",
+     "register_address": "0x0001D0FC"
+    },
+    {
+     "register_name": "dma_bd8_0",
+     "register_address": "0x0001D100"
+    },
+    {
+     "register_name": "dma_bd8_1",
+     "register_address": "0x0001D104"
+    },
+    {
+     "register_name": "dma_bd8_2",
+     "register_address": "0x0001D108"
+    },
+    {
+     "register_name": "dma_bd8_3",
+     "register_address": "0x0001D10C"
+    },
+    {
+     "register_name": "dma_bd8_4",
+     "register_address": "0x0001D110"
+    },
+    {
+     "register_name": "dma_bd8_5",
+     "register_address": "0x0001D114"
+    },
+    {
+     "register_name": "dma_bd8_6",
+     "register_address": "0x0001D118"
+    },
+    {
+     "register_name": "dma_bd8_7",
+     "register_address": "0x0001D11C"
+    },
+    {
+     "register_name": "dma_bd9_0",
+     "register_address": "0x0001D120"
+    },
+    {
+     "register_name": "dma_bd9_1",
+     "register_address": "0x0001D124"
+    },
+    {
+     "register_name": "dma_bd9_2",
+     "register_address": "0x0001D128"
+    },
+    {
+     "register_name": "dma_bd9_3",
+     "register_address": "0x0001D12C"
+    },
+    {
+     "register_name": "dma_bd9_4",
+     "register_address": "0x0001D130"
+    },
+    {
+     "register_name": "dma_bd9_5",
+     "register_address": "0x0001D134"
+    },
+    {
+     "register_name": "dma_bd9_6",
+     "register_address": "0x0001D138"
+    },
+    {
+     "register_name": "dma_bd9_7",
+     "register_address": "0x0001D13C"
+    },
+    {
+     "register_name": "dma_bd10_0",
+     "register_address": "0x0001D140"
+    },
+    {
+     "register_name": "dma_bd10_1",
+     "register_address": "0x0001D144"
+    },
+    {
+     "register_name": "dma_bd10_2",
+     "register_address": "0x0001D148"
+    },
+    {
+     "register_name": "dma_bd10_3",
+     "register_address": "0x0001D14C"
+    },
+    {
+     "register_name": "dma_bd10_4",
+     "register_address": "0x0001D150"
+    },
+    {
+     "register_name": "dma_bd10_5",
+     "register_address": "0x0001D154"
+    },
+    {
+     "register_name": "dma_bd10_6",
+     "register_address": "0x0001D158"
+    },
+    {
+     "register_name": "dma_bd10_7",
+     "register_address": "0x0001D15C"
+    },
+    {
+     "register_name": "dma_bd11_0",
+     "register_address": "0x0001D160"
+    },
+    {
+     "register_name": "dma_bd11_1",
+     "register_address": "0x0001D164"
+    },
+    {
+     "register_name": "dma_bd11_2",
+     "register_address": "0x0001D168"
+    },
+    {
+     "register_name": "dma_bd11_3",
+     "register_address": "0x0001D16C"
+    },
+    {
+     "register_name": "dma_bd11_4",
+     "register_address": "0x0001D170"
+    },
+    {
+     "register_name": "dma_bd11_5",
+     "register_address": "0x0001D174"
+    },
+    {
+     "register_name": "dma_bd11_6",
+     "register_address": "0x0001D178"
+    },
+    {
+     "register_name": "dma_bd11_7",
+     "register_address": "0x0001D17C"
+    },
+    {
+     "register_name": "dma_bd12_0",
+     "register_address": "0x0001D180"
+    },
+    {
+     "register_name": "dma_bd12_1",
+     "register_address": "0x0001D184"
+    },
+    {
+     "register_name": "dma_bd12_2",
+     "register_address": "0x0001D188"
+    },
+    {
+     "register_name": "dma_bd12_3",
+     "register_address": "0x0001D18C"
+    },
+    {
+     "register_name": "dma_bd12_4",
+     "register_address": "0x0001D190"
+    },
+    {
+     "register_name": "dma_bd12_5",
+     "register_address": "0x0001D194"
+    },
+    {
+     "register_name": "dma_bd12_6",
+     "register_address": "0x0001D198"
+    },
+    {
+     "register_name": "dma_bd12_7",
+     "register_address": "0x0001D19C"
+    },
+    {
+     "register_name": "dma_bd13_0",
+     "register_address": "0x0001D1A0"
+    },
+    {
+     "register_name": "dma_bd13_1",
+     "register_address": "0x0001D1A4"
+    },
+    {
+     "register_name": "dma_bd13_2",
+     "register_address": "0x0001D1A8"
+    },
+    {
+     "register_name": "dma_bd13_3",
+     "register_address": "0x0001D1AC"
+    },
+    {
+     "register_name": "dma_bd13_4",
+     "register_address": "0x0001D1B0"
+    },
+    {
+     "register_name": "dma_bd13_5",
+     "register_address": "0x0001D1B4"
+    },
+    {
+     "register_name": "dma_bd13_6",
+     "register_address": "0x0001D1B8"
+    },
+    {
+     "register_name": "dma_bd13_7",
+     "register_address": "0x0001D1BC"
+    },
+    {
+     "register_name": "dma_bd14_0",
+     "register_address": "0x0001D1C0"
+    },
+    {
+     "register_name": "dma_bd14_1",
+     "register_address": "0x0001D1C4"
+    },
+    {
+     "register_name": "dma_bd14_2",
+     "register_address": "0x0001D1C8"
+    },
+    {
+     "register_name": "dma_bd14_3",
+     "register_address": "0x0001D1CC"
+    },
+    {
+     "register_name": "dma_bd14_4",
+     "register_address": "0x0001D1D0"
+    },
+    {
+     "register_name": "dma_bd14_5",
+     "register_address": "0x0001D1D4"
+    },
+    {
+     "register_name": "dma_bd14_6",
+     "register_address": "0x0001D1D8"
+    },
+    {
+     "register_name": "dma_bd14_7",
+     "register_address": "0x0001D1DC"
+    },
+    {
+     "register_name": "dma_bd15_0",
+     "register_address": "0x0001D1E0"
+    },
+    {
+     "register_name": "dma_bd15_1",
+     "register_address": "0x0001D1E4"
+    },
+    {
+     "register_name": "dma_bd15_2",
+     "register_address": "0x0001D1E8"
+    },
+    {
+     "register_name": "dma_bd15_3",
+     "register_address": "0x0001D1EC"
+    },
+    {
+     "register_name": "dma_bd15_4",
+     "register_address": "0x0001D1F0"
+    },
+    {
+     "register_name": "dma_bd15_5",
+     "register_address": "0x0001D1F4"
+    },
+    {
+     "register_name": "dma_bd15_6",
+     "register_address": "0x0001D1F8"
+    },
+    {
+     "register_name": "dma_bd15_7",
+     "register_address": "0x0001D1FC"
+    },
+    {
+     "register_name": "dma_s2mm_0_ctrl",
+     "register_address": "0x0001D200"
+    },
+    {
+     "register_name": "dma_s2mm_0_task_queue",
+     "register_address": "0x0001D204"
+    },
+    {
+     "register_name": "dma_s2mm_1_ctrl",
+     "register_address": "0x0001D208"
+    },
+    {
+     "register_name": "dma_s2mm_1_task_queue",
+     "register_address": "0x0001D20C"
+    },
+    {
+     "register_name": "dma_mm2s_0_ctrl",
+     "register_address": "0x0001D210"
+    },
+    {
+     "register_name": "dma_mm2s_0_task_queue",
+     "register_address": "0x0001D214"
+    },
+    {
+     "register_name": "dma_mm2s_1_ctrl",
+     "register_address": "0x0001D218"
+    },
+    {
+     "register_name": "dma_mm2s_1_task_queue",
+     "register_address": "0x0001D21C"
+    },
+    {
+     "register_name": "dma_s2mm_status_0",
+     "register_address": "0x0001D220"
+    },
+    {
+     "register_name": "dma_s2mm_status_1",
+     "register_address": "0x0001D224"
+    },
+    {
+     "register_name": "dma_mm2s_status_0",
+     "register_address": "0x0001D228"
+    },
+    {
+     "register_name": "dma_mm2s_status_1",
+     "register_address": "0x0001D22C"
+    },
+    {
+     "register_name": "dma_s2mm_current_write_count_0",
+     "register_address": "0x0001D230"
+    },
+    {
+     "register_name": "dma_s2mm_current_write_count_1",
+     "register_address": "0x0001D234"
+    },
+    {
+     "register_name": "dma_s2mm_fot_count_fifo_pop_0",
+     "register_address": "0x0001D238"
+    },
+    {
+     "register_name": "dma_s2mm_fot_count_fifo_pop_1",
+     "register_address": "0x0001D23C"
+    },
+    {
+     "register_name": "noc_interface_me_to_noc_south2",
+     "register_address": "0x0001E008"
+    },
+    {
+     "register_name": "noc_interface_me_to_noc_south3",
+     "register_address": "0x0001E00C"
+    },
+    {
+     "register_name": "noc_interface_me_to_noc_south4",
+     "register_address": "0x0001E010"
+    },
+    {
+     "register_name": "noc_interface_me_to_noc_south5",
+     "register_address": "0x0001E014"
+    },
+    {
+     "register_name": "me_aximm_config",
+     "register_address": "0x0001E020"
+    },
+    {
+     "register_name": "mux_config",
+     "register_address": "0x0001F000"
+    },
+    {
+     "register_name": "demux_config",
+     "register_address": "0x0001F004"
+    },
+    {
+     "register_name": "lock_request",
+     "register_address": "0x00040000"
+    }
+   ]
+  },
+  {
+   "module_name": "aieml_pl_module",
+   "register_count": 265,
+   "registers": [
+    {
+     "register_name": "performance_ctrl0",
+     "register_address": "0x00031000"
+    },
+    {
+     "register_name": "performance_ctrl1",
+     "register_address": "0x00031008"
+    },
+    {
+     "register_name": "performance_counter0",
+     "register_address": "0x00031020"
+    },
+    {
+     "register_name": "performance_counter1",
+     "register_address": "0x00031024"
+    },
+    {
+     "register_name": "performance_counter0_event_value",
+     "register_address": "0x00031080"
+    },
+    {
+     "register_name": "performance_counter1_event_value",
+     "register_address": "0x00031084"
+    },
+    {
+     "register_name": "pl_interface_upsizer_config",
+     "register_address": "0x00033000"
+    },
+    {
+     "register_name": "pl_interface_downsizer_config",
+     "register_address": "0x00033004"
+    },
+    {
+     "register_name": "pl_interface_downsizer_enable",
+     "register_address": "0x00033008"
+    },
+    {
+     "register_name": "pl_interface_downsizer_bypass",
+     "register_address": "0x0003300C"
+    },
+    {
+     "register_name": "timer_control",
+     "register_address": "0x00034000"
+    },
+    {
+     "register_name": "event_generate",
+     "register_address": "0x00034008"
+    },
+    {
+     "register_name": "event_broadcast0_a",
+     "register_address": "0x00034010"
+    },
+    {
+     "register_name": "event_broadcast1_a",
+     "register_address": "0x00034014"
+    },
+    {
+     "register_name": "event_broadcast2_a",
+     "register_address": "0x00034018"
+    },
+    {
+     "register_name": "event_broadcast3_a",
+     "register_address": "0x0003401C"
+    },
+    {
+     "register_name": "event_broadcast4_a",
+     "register_address": "0x00034020"
+    },
+    {
+     "register_name": "event_broadcast5_a",
+     "register_address": "0x00034024"
+    },
+    {
+     "register_name": "event_broadcast6_a",
+     "register_address": "0x00034028"
+    },
+    {
+     "register_name": "event_broadcast7_a",
+     "register_address": "0x0003402C"
+    },
+    {
+     "register_name": "event_broadcast8_a",
+     "register_address": "0x00034030"
+    },
+    {
+     "register_name": "event_broadcast9_a",
+     "register_address": "0x00034034"
+    },
+    {
+     "register_name": "event_broadcast10_a",
+     "register_address": "0x00034038"
+    },
+    {
+     "register_name": "event_broadcast11_a",
+     "register_address": "0x0003403C"
+    },
+    {
+     "register_name": "event_broadcast12_a",
+     "register_address": "0x00034040"
+    },
+    {
+     "register_name": "event_broadcast13_a",
+     "register_address": "0x00034044"
+    },
+    {
+     "register_name": "event_broadcast14_a",
+     "register_address": "0x00034048"
+    },
+    {
+     "register_name": "event_broadcast15_a",
+     "register_address": "0x0003404C"
+    },
+    {
+     "register_name": "event_broadcast_a_block_south_set",
+     "register_address": "0x00034050"
+    },
+    {
+     "register_name": "event_broadcast_a_block_south_clr",
+     "register_address": "0x00034054"
+    },
+    {
+     "register_name": "event_broadcast_a_block_south_value",
+     "register_address": "0x00034058"
+    },
+    {
+     "register_name": "event_broadcast_a_block_west_set",
+     "register_address": "0x00034060"
+    },
+    {
+     "register_name": "event_broadcast_a_block_west_clr",
+     "register_address": "0x00034064"
+    },
+    {
+     "register_name": "event_broadcast_a_block_west_value",
+     "register_address": "0x00034068"
+    },
+    {
+     "register_name": "event_broadcast_a_block_north_set",
+     "register_address": "0x00034070"
+    },
+    {
+     "register_name": "event_broadcast_a_block_north_clr",
+     "register_address": "0x00034074"
+    },
+    {
+     "register_name": "event_broadcast_a_block_north_value",
+     "register_address": "0x00034078"
+    },
+    {
+     "register_name": "event_broadcast_a_block_east_set",
+     "register_address": "0x00034080"
+    },
+    {
+     "register_name": "event_broadcast_a_block_east_clr",
+     "register_address": "0x00034084"
+    },
+    {
+     "register_name": "event_broadcast_a_block_east_value",
+     "register_address": "0x00034088"
+    },
+    {
+     "register_name": "event_broadcast_b_block_south_set",
+     "register_address": "0x00034090"
+    },
+    {
+     "register_name": "event_broadcast_b_block_south_clr",
+     "register_address": "0x00034094"
+    },
+    {
+     "register_name": "event_broadcast_b_block_south_value",
+     "register_address": "0x00034098"
+    },
+    {
+     "register_name": "event_broadcast_b_block_west_set",
+     "register_address": "0x000340A0"
+    },
+    {
+     "register_name": "event_broadcast_b_block_west_clr",
+     "register_address": "0x000340A4"
+    },
+    {
+     "register_name": "event_broadcast_b_block_west_value",
+     "register_address": "0x000340A8"
+    },
+    {
+     "register_name": "event_broadcast_b_block_north_set",
+     "register_address": "0x000340B0"
+    },
+    {
+     "register_name": "event_broadcast_b_block_north_clr",
+     "register_address": "0x000340B4"
+    },
+    {
+     "register_name": "event_broadcast_b_block_north_value",
+     "register_address": "0x000340B8"
+    },
+    {
+     "register_name": "event_broadcast_b_block_east_set",
+     "register_address": "0x000340C0"
+    },
+    {
+     "register_name": "event_broadcast_b_block_east_clr",
+     "register_address": "0x000340C4"
+    },
+    {
+     "register_name": "event_broadcast_b_block_east_value",
+     "register_address": "0x000340C8"
+    },
+    {
+     "register_name": "trace_control0",
+     "register_address": "0x000340D0"
+    },
+    {
+     "register_name": "trace_control1",
+     "register_address": "0x000340D4"
+    },
+    {
+     "register_name": "trace_status",
+     "register_address": "0x000340D8"
+    },
+    {
+     "register_name": "trace_event0",
+     "register_address": "0x000340E0"
+    },
+    {
+     "register_name": "trace_event1",
+     "register_address": "0x000340E4"
+    },
+    {
+     "register_name": "timer_trig_event_low_value",
+     "register_address": "0x000340F0"
+    },
+    {
+     "register_name": "timer_trig_event_high_value",
+     "register_address": "0x000340F4"
+    },
+    {
+     "register_name": "timer_low",
+     "register_address": "0x000340F8"
+    },
+    {
+     "register_name": "timer_high",
+     "register_address": "0x000340FC"
+    },
+    {
+     "register_name": "event_status0",
+     "register_address": "0x00034200"
+    },
+    {
+     "register_name": "event_status1",
+     "register_address": "0x00034204"
+    },
+    {
+     "register_name": "event_status2",
+     "register_address": "0x00034208"
+    },
+    {
+     "register_name": "event_status3",
+     "register_address": "0x0003420C"
+    },
+    {
+     "register_name": "reserved0",
+     "register_address": "0x00034210"
+    },
+    {
+     "register_name": "reserved1",
+     "register_address": "0x00034214"
+    },
+    {
+     "register_name": "reserved2",
+     "register_address": "0x00034218"
+    },
+    {
+     "register_name": "reserved3",
+     "register_address": "0x0003421C"
+    },
+    {
+     "register_name": "combo_event_inputs",
+     "register_address": "0x00034400"
+    },
+    {
+     "register_name": "combo_event_control",
+     "register_address": "0x00034404"
+    },
+    {
+     "register_name": "edge_detection_event_control",
+     "register_address": "0x00034408"
+    },
+    {
+     "register_name": "event_group_0_enable",
+     "register_address": "0x00034500"
+    },
+    {
+     "register_name": "event_group_dma_activity_enable",
+     "register_address": "0x00034504"
+    },
+    {
+     "register_name": "event_group_lock_enable",
+     "register_address": "0x00034508"
+    },
+    {
+     "register_name": "event_group_errors_enable",
+     "register_address": "0x0003450C"
+    },
+    {
+     "register_name": "event_group_stream_switch_enable",
+     "register_address": "0x00034510"
+    },
+    {
+     "register_name": "event_group_broadcast_a_enable",
+     "register_address": "0x00034514"
+    },
+    {
+     "register_name": "interrupt_controller_1st_level_mask_a",
+     "register_address": "0x00035000"
+    },
+    {
+     "register_name": "interrupt_controller_1st_level_enable_a",
+     "register_address": "0x00035004"
+    },
+    {
+     "register_name": "interrupt_controller_1st_level_disable_a",
+     "register_address": "0x00035008"
+    },
+    {
+     "register_name": "interrupt_controller_1st_level_status_a",
+     "register_address": "0x0003500C"
+    },
+    {
+     "register_name": "interrupt_controller_1st_level_irq_no_a",
+     "register_address": "0x00035010"
+    },
+    {
+     "register_name": "interrupt_controller_1st_level_irq_event_a",
+     "register_address": "0x00035014"
+    },
+    {
+     "register_name": "interrupt_controller_1st_level_block_north_in_a_set",
+     "register_address": "0x00035018"
+    },
+    {
+     "register_name": "interrupt_controller_1st_level_block_north_in_a_clear",
+     "register_address": "0x0003501C"
+    },
+    {
+     "register_name": "interrupt_controller_1st_level_block_north_in_a_value",
+     "register_address": "0x00035020"
+    },
+    {
+     "register_name": "interrupt_controller_1st_level_mask_b",
+     "register_address": "0x00035030"
+    },
+    {
+     "register_name": "interrupt_controller_1st_level_enable_b",
+     "register_address": "0x00035034"
+    },
+    {
+     "register_name": "interrupt_controller_1st_level_disable_b",
+     "register_address": "0x00035038"
+    },
+    {
+     "register_name": "interrupt_controller_1st_level_status_b",
+     "register_address": "0x0003503C"
+    },
+    {
+     "register_name": "interrupt_controller_1st_level_irq_no_b",
+     "register_address": "0x00035040"
+    },
+    {
+     "register_name": "interrupt_controller_1st_level_irq_event_b",
+     "register_address": "0x00035044"
+    },
+    {
+     "register_name": "interrupt_controller_1st_level_block_north_in_b_set",
+     "register_address": "0x00035048"
+    },
+    {
+     "register_name": "interrupt_controller_1st_level_block_north_in_b_clear",
+     "register_address": "0x0003504C"
+    },
+    {
+     "register_name": "interrupt_controller_1st_level_block_north_in_b_value",
+     "register_address": "0x00035050"
+    },
+    {
+     "register_name": "bisr_cache_ctrl",
+     "register_address": "0x00036000"
+    },
+    {
+     "register_name": "bisr_cache_status",
+     "register_address": "0x00036008"
+    },
+    {
+     "register_name": "bisr_cache_data0",
+     "register_address": "0x00036010"
+    },
+    {
+     "register_name": "bisr_cache_data1",
+     "register_address": "0x00036014"
+    },
+    {
+     "register_name": "bisr_cache_data2",
+     "register_address": "0x00036018"
+    },
+    {
+     "register_name": "bisr_cache_data3",
+     "register_address": "0x0003601C"
+    },
+    {
+     "register_name": "bisr_test_data0",
+     "register_address": "0x00036020"
+    },
+    {
+     "register_name": "bisr_test_data1",
+     "register_address": "0x00036024"
+    },
+    {
+     "register_name": "bisr_test_data2",
+     "register_address": "0x00036028"
+    },
+    {
+     "register_name": "bisr_test_data3",
+     "register_address": "0x0003602C"
+    },
+    {
+     "register_name": "tile_control",
+     "register_address": "0x00036030"
+    },
+    {
+     "register_name": "stream_switch_master_config_tile_ctrl",
+     "register_address": "0x0003F000"
+    },
+    {
+     "register_name": "stream_switch_master_config_fifo0",
+     "register_address": "0x0003F004"
+    },
+    {
+     "register_name": "stream_switch_master_config_south0",
+     "register_address": "0x0003F008"
+    },
+    {
+     "register_name": "stream_switch_master_config_south1",
+     "register_address": "0x0003F00C"
+    },
+    {
+     "register_name": "stream_switch_master_config_south2",
+     "register_address": "0x0003F010"
+    },
+    {
+     "register_name": "stream_switch_master_config_south3",
+     "register_address": "0x0003F014"
+    },
+    {
+     "register_name": "stream_switch_master_config_south4",
+     "register_address": "0x0003F018"
+    },
+    {
+     "register_name": "stream_switch_master_config_south5",
+     "register_address": "0x0003F01C"
+    },
+    {
+     "register_name": "stream_switch_master_config_west0",
+     "register_address": "0x0003F020"
+    },
+    {
+     "register_name": "stream_switch_master_config_west1",
+     "register_address": "0x0003F024"
+    },
+    {
+     "register_name": "stream_switch_master_config_west2",
+     "register_address": "0x0003F028"
+    },
+    {
+     "register_name": "stream_switch_master_config_west3",
+     "register_address": "0x0003F02C"
+    },
+    {
+     "register_name": "stream_switch_master_config_north0",
+     "register_address": "0x0003F030"
+    },
+    {
+     "register_name": "stream_switch_master_config_north1",
+     "register_address": "0x0003F034"
+    },
+    {
+     "register_name": "stream_switch_master_config_north2",
+     "register_address": "0x0003F038"
+    },
+    {
+     "register_name": "stream_switch_master_config_north3",
+     "register_address": "0x0003F03C"
+    },
+    {
+     "register_name": "stream_switch_master_config_north4",
+     "register_address": "0x0003F040"
+    },
+    {
+     "register_name": "stream_switch_master_config_north5",
+     "register_address": "0x0003F044"
+    },
+    {
+     "register_name": "stream_switch_master_config_east0",
+     "register_address": "0x0003F048"
+    },
+    {
+     "register_name": "stream_switch_master_config_east1",
+     "register_address": "0x0003F04C"
+    },
+    {
+     "register_name": "stream_switch_master_config_east2",
+     "register_address": "0x0003F050"
+    },
+    {
+     "register_name": "stream_switch_master_config_east3",
+     "register_address": "0x0003F054"
+    },
+    {
+     "register_name": "stream_switch_slave_config_tile_ctrl",
+     "register_address": "0x0003F100"
+    },
+    {
+     "register_name": "stream_switch_slave_config_fifo_0",
+     "register_address": "0x0003F104"
+    },
+    {
+     "register_name": "stream_switch_slave_config_south_0",
+     "register_address": "0x0003F108"
+    },
+    {
+     "register_name": "stream_switch_slave_config_south_1",
+     "register_address": "0x0003F10C"
+    },
+    {
+     "register_name": "stream_switch_slave_config_south_2",
+     "register_address": "0x0003F110"
+    },
+    {
+     "register_name": "stream_switch_slave_config_south_3",
+     "register_address": "0x0003F114"
+    },
+    {
+     "register_name": "stream_switch_slave_config_south_4",
+     "register_address": "0x0003F118"
+    },
+    {
+     "register_name": "stream_switch_slave_config_south_5",
+     "register_address": "0x0003F11C"
+    },
+    {
+     "register_name": "stream_switch_slave_config_south_6",
+     "register_address": "0x0003F120"
+    },
+    {
+     "register_name": "stream_switch_slave_config_south_7",
+     "register_address": "0x0003F124"
+    },
+    {
+     "register_name": "stream_switch_slave_config_west_0",
+     "register_address": "0x0003F128"
+    },
+    {
+     "register_name": "stream_switch_slave_config_west_1",
+     "register_address": "0x0003F12C"
+    },
+    {
+     "register_name": "stream_switch_slave_config_west_2",
+     "register_address": "0x0003F130"
+    },
+    {
+     "register_name": "stream_switch_slave_config_west_3",
+     "register_address": "0x0003F134"
+    },
+    {
+     "register_name": "stream_switch_slave_config_north_0",
+     "register_address": "0x0003F138"
+    },
+    {
+     "register_name": "stream_switch_slave_config_north_1",
+     "register_address": "0x0003F13C"
+    },
+    {
+     "register_name": "stream_switch_slave_config_north_2",
+     "register_address": "0x0003F140"
+    },
+    {
+     "register_name": "stream_switch_slave_config_north_3",
+     "register_address": "0x0003F144"
+    },
+    {
+     "register_name": "stream_switch_slave_config_east_0",
+     "register_address": "0x0003F148"
+    },
+    {
+     "register_name": "stream_switch_slave_config_east_1",
+     "register_address": "0x0003F14C"
+    },
+    {
+     "register_name": "stream_switch_slave_config_east_2",
+     "register_address": "0x0003F150"
+    },
+    {
+     "register_name": "stream_switch_slave_config_east_3",
+     "register_address": "0x0003F154"
+    },
+    {
+     "register_name": "stream_switch_slave_config_trace",
+     "register_address": "0x0003F158"
+    },
+    {
+     "register_name": "stream_switch_slave_tile_ctrl_slot0",
+     "register_address": "0x0003F200"
+    },
+    {
+     "register_name": "stream_switch_slave_tile_ctrl_slot1",
+     "register_address": "0x0003F204"
+    },
+    {
+     "register_name": "stream_switch_slave_tile_ctrl_slot2",
+     "register_address": "0x0003F208"
+    },
+    {
+     "register_name": "stream_switch_slave_tile_ctrl_slot3",
+     "register_address": "0x0003F20C"
+    },
+    {
+     "register_name": "stream_switch_slave_fifo_0_slot0",
+     "register_address": "0x0003F210"
+    },
+    {
+     "register_name": "stream_switch_slave_fifo_0_slot1",
+     "register_address": "0x0003F214"
+    },
+    {
+     "register_name": "stream_switch_slave_fifo_0_slot2",
+     "register_address": "0x0003F218"
+    },
+    {
+     "register_name": "stream_switch_slave_fifo_0_slot3",
+     "register_address": "0x0003F21C"
+    },
+    {
+     "register_name": "stream_switch_slave_south_0_slot0",
+     "register_address": "0x0003F220"
+    },
+    {
+     "register_name": "stream_switch_slave_south_0_slot1",
+     "register_address": "0x0003F224"
+    },
+    {
+     "register_name": "stream_switch_slave_south_0_slot2",
+     "register_address": "0x0003F228"
+    },
+    {
+     "register_name": "stream_switch_slave_south_0_slot3",
+     "register_address": "0x0003F22C"
+    },
+    {
+     "register_name": "stream_switch_slave_south_1_slot0",
+     "register_address": "0x0003F230"
+    },
+    {
+     "register_name": "stream_switch_slave_south_1_slot1",
+     "register_address": "0x0003F234"
+    },
+    {
+     "register_name": "stream_switch_slave_south_1_slot2",
+     "register_address": "0x0003F238"
+    },
+    {
+     "register_name": "stream_switch_slave_south_1_slot3",
+     "register_address": "0x0003F23C"
+    },
+    {
+     "register_name": "stream_switch_slave_south_2_slot0",
+     "register_address": "0x0003F240"
+    },
+    {
+     "register_name": "stream_switch_slave_south_2_slot1",
+     "register_address": "0x0003F244"
+    },
+    {
+     "register_name": "stream_switch_slave_south_2_slot2",
+     "register_address": "0x0003F248"
+    },
+    {
+     "register_name": "stream_switch_slave_south_2_slot3",
+     "register_address": "0x0003F24C"
+    },
+    {
+     "register_name": "stream_switch_slave_south_3_slot0",
+     "register_address": "0x0003F250"
+    },
+    {
+     "register_name": "stream_switch_slave_south_3_slot1",
+     "register_address": "0x0003F254"
+    },
+    {
+     "register_name": "stream_switch_slave_south_3_slot2",
+     "register_address": "0x0003F258"
+    },
+    {
+     "register_name": "stream_switch_slave_south_3_slot3",
+     "register_address": "0x0003F25C"
+    },
+    {
+     "register_name": "stream_switch_slave_south_4_slot0",
+     "register_address": "0x0003F260"
+    },
+    {
+     "register_name": "stream_switch_slave_south_4_slot1",
+     "register_address": "0x0003F264"
+    },
+    {
+     "register_name": "stream_switch_slave_south_4_slot2",
+     "register_address": "0x0003F268"
+    },
+    {
+     "register_name": "stream_switch_slave_south_4_slot3",
+     "register_address": "0x0003F26C"
+    },
+    {
+     "register_name": "stream_switch_slave_south_5_slot0",
+     "register_address": "0x0003F270"
+    },
+    {
+     "register_name": "stream_switch_slave_south_5_slot1",
+     "register_address": "0x0003F274"
+    },
+    {
+     "register_name": "stream_switch_slave_south_5_slot2",
+     "register_address": "0x0003F278"
+    },
+    {
+     "register_name": "stream_switch_slave_south_5_slot3",
+     "register_address": "0x0003F27C"
+    },
+    {
+     "register_name": "stream_switch_slave_south_6_slot0",
+     "register_address": "0x0003F280"
+    },
+    {
+     "register_name": "stream_switch_slave_south_6_slot1",
+     "register_address": "0x0003F284"
+    },
+    {
+     "register_name": "stream_switch_slave_south_6_slot2",
+     "register_address": "0x0003F288"
+    },
+    {
+     "register_name": "stream_switch_slave_south_6_slot3",
+     "register_address": "0x0003F28C"
+    },
+    {
+     "register_name": "stream_switch_slave_south_7_slot0",
+     "register_address": "0x0003F290"
+    },
+    {
+     "register_name": "stream_switch_slave_south_7_slot1",
+     "register_address": "0x0003F294"
+    },
+    {
+     "register_name": "stream_switch_slave_south_7_slot2",
+     "register_address": "0x0003F298"
+    },
+    {
+     "register_name": "stream_switch_slave_south_7_slot3",
+     "register_address": "0x0003F29C"
+    },
+    {
+     "register_name": "stream_switch_slave_west_0_slot0",
+     "register_address": "0x0003F2A0"
+    },
+    {
+     "register_name": "stream_switch_slave_west_0_slot1",
+     "register_address": "0x0003F2A4"
+    },
+    {
+     "register_name": "stream_switch_slave_west_0_slot2",
+     "register_address": "0x0003F2A8"
+    },
+    {
+     "register_name": "stream_switch_slave_west_0_slot3",
+     "register_address": "0x0003F2AC"
+    },
+    {
+     "register_name": "stream_switch_slave_west_1_slot0",
+     "register_address": "0x0003F2B0"
+    },
+    {
+     "register_name": "stream_switch_slave_west_1_slot1",
+     "register_address": "0x0003F2B4"
+    },
+    {
+     "register_name": "stream_switch_slave_west_1_slot2",
+     "register_address": "0x0003F2B8"
+    },
+    {
+     "register_name": "stream_switch_slave_west_1_slot3",
+     "register_address": "0x0003F2BC"
+    },
+    {
+     "register_name": "stream_switch_slave_west_2_slot0",
+     "register_address": "0x0003F2C0"
+    },
+    {
+     "register_name": "stream_switch_slave_west_2_slot1",
+     "register_address": "0x0003F2C4"
+    },
+    {
+     "register_name": "stream_switch_slave_west_2_slot2",
+     "register_address": "0x0003F2C8"
+    },
+    {
+     "register_name": "stream_switch_slave_west_2_slot3",
+     "register_address": "0x0003F2CC"
+    },
+    {
+     "register_name": "stream_switch_slave_west_3_slot0",
+     "register_address": "0x0003F2D0"
+    },
+    {
+     "register_name": "stream_switch_slave_west_3_slot1",
+     "register_address": "0x0003F2D4"
+    },
+    {
+     "register_name": "stream_switch_slave_west_3_slot2",
+     "register_address": "0x0003F2D8"
+    },
+    {
+     "register_name": "stream_switch_slave_west_3_slot3",
+     "register_address": "0x0003F2DC"
+    },
+    {
+     "register_name": "stream_switch_slave_north_0_slot0",
+     "register_address": "0x0003F2E0"
+    },
+    {
+     "register_name": "stream_switch_slave_north_0_slot1",
+     "register_address": "0x0003F2E4"
+    },
+    {
+     "register_name": "stream_switch_slave_north_0_slot2",
+     "register_address": "0x0003F2E8"
+    },
+    {
+     "register_name": "stream_switch_slave_north_0_slot3",
+     "register_address": "0x0003F2EC"
+    },
+    {
+     "register_name": "stream_switch_slave_north_1_slot0",
+     "register_address": "0x0003F2F0"
+    },
+    {
+     "register_name": "stream_switch_slave_north_1_slot1",
+     "register_address": "0x0003F2F4"
+    },
+    {
+     "register_name": "stream_switch_slave_north_1_slot2",
+     "register_address": "0x0003F2F8"
+    },
+    {
+     "register_name": "stream_switch_slave_north_1_slot3",
+     "register_address": "0x0003F2FC"
+    },
+    {
+     "register_name": "stream_switch_slave_north_2_slot0",
+     "register_address": "0x0003F300"
+    },
+    {
+     "register_name": "stream_switch_slave_north_2_slot1",
+     "register_address": "0x0003F304"
+    },
+    {
+     "register_name": "stream_switch_slave_north_2_slot2",
+     "register_address": "0x0003F308"
+    },
+    {
+     "register_name": "stream_switch_slave_north_2_slot3",
+     "register_address": "0x0003F30C"
+    },
+    {
+     "register_name": "stream_switch_slave_north_3_slot0",
+     "register_address": "0x0003F310"
+    },
+    {
+     "register_name": "stream_switch_slave_north_3_slot1",
+     "register_address": "0x0003F314"
+    },
+    {
+     "register_name": "stream_switch_slave_north_3_slot2",
+     "register_address": "0x0003F318"
+    },
+    {
+     "register_name": "stream_switch_slave_north_3_slot3",
+     "register_address": "0x0003F31C"
+    },
+    {
+     "register_name": "stream_switch_slave_east_0_slot0",
+     "register_address": "0x0003F320"
+    },
+    {
+     "register_name": "stream_switch_slave_east_0_slot1",
+     "register_address": "0x0003F324"
+    },
+    {
+     "register_name": "stream_switch_slave_east_0_slot2",
+     "register_address": "0x0003F328"
+    },
+    {
+     "register_name": "stream_switch_slave_east_0_slot3",
+     "register_address": "0x0003F32C"
+    },
+    {
+     "register_name": "stream_switch_slave_east_1_slot0",
+     "register_address": "0x0003F330"
+    },
+    {
+     "register_name": "stream_switch_slave_east_1_slot1",
+     "register_address": "0x0003F334"
+    },
+    {
+     "register_name": "stream_switch_slave_east_1_slot2",
+     "register_address": "0x0003F338"
+    },
+    {
+     "register_name": "stream_switch_slave_east_1_slot3",
+     "register_address": "0x0003F33C"
+    },
+    {
+     "register_name": "stream_switch_slave_east_2_slot0",
+     "register_address": "0x0003F340"
+    },
+    {
+     "register_name": "stream_switch_slave_east_2_slot1",
+     "register_address": "0x0003F344"
+    },
+    {
+     "register_name": "stream_switch_slave_east_2_slot2",
+     "register_address": "0x0003F348"
+    },
+    {
+     "register_name": "stream_switch_slave_east_2_slot3",
+     "register_address": "0x0003F34C"
+    },
+    {
+     "register_name": "stream_switch_slave_east_3_slot0",
+     "register_address": "0x0003F350"
+    },
+    {
+     "register_name": "stream_switch_slave_east_3_slot1",
+     "register_address": "0x0003F354"
+    },
+    {
+     "register_name": "stream_switch_slave_east_3_slot2",
+     "register_address": "0x0003F358"
+    },
+    {
+     "register_name": "stream_switch_slave_east_3_slot3",
+     "register_address": "0x0003F35C"
+    },
+    {
+     "register_name": "stream_switch_slave_trace_slot0",
+     "register_address": "0x0003F360"
+    },
+    {
+     "register_name": "stream_switch_slave_trace_slot1",
+     "register_address": "0x0003F364"
+    },
+    {
+     "register_name": "stream_switch_slave_trace_slot2",
+     "register_address": "0x0003F368"
+    },
+    {
+     "register_name": "stream_switch_slave_trace_slot3",
+     "register_address": "0x0003F36C"
+    },
+    {
+     "register_name": "stream_switch_deterministic_merge_arb0_slave0_1",
+     "register_address": "0x0003F800"
+    },
+    {
+     "register_name": "stream_switch_deterministic_merge_arb0_slave2_3",
+     "register_address": "0x0003F804"
+    },
+    {
+     "register_name": "stream_switch_deterministic_merge_arb0_ctrl",
+     "register_address": "0x0003F808"
+    },
+    {
+     "register_name": "stream_switch_deterministic_merge_arb1_slave0_1",
+     "register_address": "0x0003F810"
+    },
+    {
+     "register_name": "stream_switch_deterministic_merge_arb1_slave2_3",
+     "register_address": "0x0003F814"
+    },
+    {
+     "register_name": "stream_switch_deterministic_merge_arb1_ctrl",
+     "register_address": "0x0003F818"
+    },
+    {
+     "register_name": "stream_switch_event_port_selection_0",
+     "register_address": "0x0003FF00"
+    },
+    {
+     "register_name": "stream_switch_event_port_selection_1",
+     "register_address": "0x0003FF04"
+    },
+    {
+     "register_name": "stream_switch_parity_status",
+     "register_address": "0x0003FF10"
+    },
+    {
+     "register_name": "stream_switch_parity_injection",
+     "register_address": "0x0003FF20"
+    },
+    {
+     "register_name": "control_packet_handler_status",
+     "register_address": "0x0003FF30"
+    },
+    {
+     "register_name": "stream_switch_adaptive_clock_gate_status",
+     "register_address": "0x0003FF34"
+    },
+    {
+     "register_name": "stream_switch_adaptive_clock_gate_abort_period",
+     "register_address": "0x0003FF38"
+    },
+    {
+     "register_name": "module_clock_control_0",
+     "register_address": "0x000FFF00"
+    },
+    {
+     "register_name": "module_clock_control_1",
+     "register_address": "0x000FFF04"
+    },
+    {
+     "register_name": "module_reset_control_0",
+     "register_address": "0x000FFF10"
+    },
+    {
+     "register_name": "module_reset_control_1",
+     "register_address": "0x000FFF14"
+    },
+    {
+     "register_name": "column_clock_control",
+     "register_address": "0x000FFF20"
+    },
+    {
+     "register_name": "cssd_trigger",
+     "register_address": "0x000FFF24"
+    },
+    {
+     "register_name": "column_reset_control",
+     "register_address": "0x000FFF28"
+    },
+    {
+     "register_name": "spare_reg",
+     "register_address": "0x000FFF30"
+    }
+   ]
+  }
+ ]
+}

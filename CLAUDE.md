@@ -26,7 +26,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Key Architecture Components
 
-### Main CLI Commands (`aiedbg/__main__.py`)
+### Main CLI Commands (`aiedbg/cli/main.py`)
 ```bash
 # Core functionality
 aiedbg tile list                    # Device geometry and tile layout
@@ -43,15 +43,71 @@ aieshow dmaevent                    # Live DMA event visualization
 aieshow dmastatus                   # Live DMA status visualization
 ```
 
+### Repository layout
+
+This tree is `tool/aiegdb/` in the AIEHLC repo. The package lives under `src/` (src layout), so it is never importable from the
+checkout root by accident. Subpackages are layered bottom-up — each one depends
+only on those above it in this list:
+
+```
+src/aiedbg/
+  device/     geometry, tile map, named registers, and the register JSON (data/)
+  transport/  backends: baremetal.py (TCP), xsdb.py / xsdb_py.py (JTAG), sim.py (simulator socket),
+              replay.py (captured state, read-only; docs/commands.md "Replay targets")
+  decode/     register/event interpretation; pure functions, no I/O
+  api.py      stable programmatic surface, re-exported as aiedbg.api
+  cli/        main.py (aiedbg), show.py (aieshow), discovery.py (shared lookup)
+  deploy/     board deploy + farm/systest orchestration + the TCP proxy
+  callstack/  GDB-style callstack reconstruction
+  mcp/        MCP server over the api surface
+  debugui/    schedule debug UI: daemon, browser app, live diagnostics
+  skills/     agent skills in two tiers (shared, embedded)
+bin/  docs/  firmware/  tests/  tools/
+```
+
+`bin/` holds one symlink per `[project.scripts]` entry, all pointing at
+`bin/aiedbg-entry`, which reads `pyproject.toml` and runs that entry point from `src/`
+with no install. Add a link when you add a console script
+(`tests/test_bin_wrappers.py` enforces it).
+
+### Both invocation styles must keep working
+
+Every entry point runs two ways, and this is a hard constraint:
+
+```bash
+python3 -m aiedbg.debugui.schedule_debug_server ...      # or the console script
+python3 src/aiedbg/debugui/schedule_debug_server.py ...  # plain script, no PYTHONPATH
+```
+
+Script mode is what makes the second line work: Python puts the *script's*
+directory on `sys.path` rather than the package root, so each entry point starts
+with
+
+```python
+if not __package__:
+    import _bootstrap  # noqa: F401
+```
+
+`_bootstrap.py` walks up to the directory containing `aiedbg/` and inserts it at
+`sys.path[0]`. A copy sits in every package directory with script-runnable entry
+points, because that bare import can only find a file beside the script.
+
+Two rules follow. **Do not use relative imports** (`from . import x`) anywhere in
+the package — they make script mode impossible, not merely awkward. Use
+`from aiedbg.debugui import x`. And **add the shim** when you add an entry point.
+`tests/test_script_mode.py` enforces both, and asserts the shim copies are
+identical.
+
 ### Core Python Modules
-- **`aiedbg/baremetal.py`** - TCP client implementing binary protocol v1.2
-- **`aiedbg/xsdb_backend.py`** - XSDB/JTAG backend for direct hardware access
-- **`aiedbg/device_config.py`** - Per-device geometry and register directory configuration
-- **`aiedbg/regaddr.py`** - Named register resolution and fuzzy lookup (VEK385/PAL)
-- **`aiedbg/event_decoder.py`** - Event status register decoding (VEK385/PAL)
-- **`aiedbg/core_status.py`** - Core register interpretation and status summarization
-- **`aiedbg/tile_map.py`** - Device geometry mapping and tile enumeration
-- **`aiedbg/aieshow.py`** - Real-time ANSI terminal visualization
+- **`aiedbg/transport/baremetal.py`** - TCP client implementing binary protocol v1.2
+- **`aiedbg/transport/xsdb.py`** - XSDB/JTAG backend for direct hardware access
+- **`aiedbg/device/config.py`** - Per-device geometry and register directory configuration
+- **`aiedbg/device/regaddr.py`** - Named register resolution and fuzzy lookup (VEK385/PAL)
+- **`aiedbg/device/regdata.py`** - The single resolver for the packaged register/event JSON
+- **`aiedbg/decode/events.py`** - Event status register decoding (VEK385/PAL)
+- **`aiedbg/decode/core_status.py`** - Core register interpretation and status summarization
+- **`aiedbg/device/tiles.py`** - Device geometry mapping and tile enumeration
+- **`aiedbg/cli/show.py`** - Real-time ANSI terminal visualization
 
 ## Device-Specific Features
 
@@ -74,6 +130,17 @@ DEVICE_CONFIGS = {
     "vek385": {"cols": 38, "rows": 7,  "reg_dir": "aie2ps", "core_status_offset": 0x00038004},
     "pal":    {"cols": 12, "rows": 7,  "reg_dir": "aie2ps", "core_status_offset": 0x00038004},
 }
+```
+
+`reg_dir` names a subdirectory of the packaged register JSON. Resolve it through
+`aiedbg.device.regdata` rather than building a path by hand — that module is the
+single place that knows where the data lives, so it works from an installed
+wheel as well as a checkout:
+
+```python
+from aiedbg.device import data_dir, load_json
+data_dir("aie2ps")                                  # -> Path
+load_json("aie2ps", "core_mem_module_events.json")  # -> parsed
 ```
 
 ## Connection Methods
@@ -103,8 +170,14 @@ aiedbg -t xsdb://HOST -d vek385 reg read 0 3 corestatus
 
 ### Environment Setup
 ```bash
-# Install with deployment capabilities
-python3 -m pip install --user ".[attach]"
+# One install covers everything: CLI, deploy, debug UI, and MCP servers.
+# There is no feature-bearing extra; only `[dev]` (pytest/black/mypy/flake8).
+# From the AIEHLC repo root: editable install of this tree (--user, or the active venv)
+script/install_aiegdb.sh
+script/install_aiegdb.sh --check   # where `aiedbg` resolves
+
+# Or no install: per-command wrappers that run this tree
+export PATH="$PWD/tool/aiegdb/bin:$PATH"
 
 # Basic verification
 aiedbg --help
@@ -113,11 +186,21 @@ aieshow --help
 
 ### Testing
 ```bash
-# Run test suite
-python3 -m pytest tests/
-python3 -m pytest tests/test_event_decoder.py -v
-python3 -m pytest tests/test_xsdb_backend.py -v
+# Run the whole suite. pythonpath=["src"] in pyproject means no install needed.
+python3 -m pytest
+
+# One area, or one file
+python3 -m pytest tests/debugui -v
+python3 -m pytest tests/deploy/test_farm_staging.py -v
+
+# Validate the skill tiers + the .cursor/.claude symlinks
+PYTHONPATH=src python3 tools/check_skills.py
 ```
+
+Some tests skip rather than fail when an external tool is absent: `node` (the
+browser-JS cross-reference tests), `gcc`/Cython (the trace-decoder parity
+tests), and the AIEHLC runtime source (the cross-repo decoder check, found in the
+enclosing AIEHLC repo).
 
 ### Device Deployment
 ```bash

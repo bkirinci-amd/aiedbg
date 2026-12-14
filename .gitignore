@@ -5,3 +5,21 @@ docs/plans/
 __pycache__/
 *.py[cod]
 *$py.class
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# Locally built proxy binary; board_setup compiles proxy.c on the farm host.
+src/aiedbg/deploy/proxy/proxy
+
+# Optional local doc supplements; canonical docs are README.md + docs/architecture.md
+docs/cli/aiedbg-architecture.md
+docs/cli/aiedbg-development-plan.md
+
+# Local MCP config; copy mcp.example.json to .mcp.json and edit for your machine.
+.mcp.json
+
+# Local coding-agent state
+.codex/
+.agents/
